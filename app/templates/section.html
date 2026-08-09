@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}{{ section.title }}{% endblock %}
+{% block content %}
+<div class="breadcrumb">{{ section.path_json | join(" → ") }}</div>
+<h1>{{ section.title }}</h1>
+<p>
+  structure_confidence={{ "%.2f"|format(section.structure_confidence) }},
+  review_status={{ section.review_status }}
+</p>
+<a href="/versions/{{ section.source_version_id }}">← wróć do źródła</a>
+
+<h2>Bloki</h2>
+{% for block in blocks %}
+  <div class="block block-{{ block.block_type }}">
+    <small>
+      #{{ block.sequence_no }} [{{ block.block_type }}]
+      {% if block.page_id and block.page %}
+        <a href="/versions/{{ section.source_version_id }}/pages/{{ block.page.page_index }}">strona {{ block.page.page_index }}</a>
+      {% endif %}
+    </small>
+    <p>{{ block.text }}</p>
+  </div>
+{% endfor %}
+{% endblock %}

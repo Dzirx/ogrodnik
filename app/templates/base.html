@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <title>{% block title %}Ogrodnik{% endblock %}</title>
+  <style>
+    body { font-family: sans-serif; margin: 2rem; max-width: 1000px; }
+    nav a { margin-right: 1rem; }
+    .breadcrumb { color: #666; margin-bottom: 1rem; }
+    .block { border-left: 3px solid #ddd; padding-left: 0.75rem; margin-bottom: 0.75rem; }
+    .block-heading { border-left-color: #4a90d9; font-weight: bold; }
+    .block-table_candidate { border-left-color: #e0a030; background: #fffaf0; }
+    .needs-review { color: #b00; font-weight: bold; margin-left: 0.5rem; }
+    img.page-render { max-width: 100%; border: 1px solid #ccc; }
+    ul.tree { list-style: none; padding-left: 1.2rem; }
+    .cols { display: flex; gap: 2rem; }
+    .cols > div { flex: 1; min-width: 0; }
+    pre { white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <nav><a href="/">Wszystkie źródła</a></nav>
+  <hr>
+  {% block content %}{% endblock %}
+</body>
+</html>

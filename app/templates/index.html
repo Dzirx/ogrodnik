@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Źródła{% endblock %}
+{% block content %}
+<h1>Źródła</h1>
+{% for ws in workspaces %}
+  <h2>{{ ws.name }}</h2>
+  <ul>
+  {% for source in sources_by_workspace[ws.id] %}
+    <li>
+      <strong>{{ source.title }}</strong>
+      <small>({{ source.kind }} / {{ source.source_role }})</small>
+      <ul>
+      {% for version in versions_by_source[source.id] %}
+        <li>
+          <a href="/versions/{{ version.id }}">wersja {{ version.id }}</a>
+          — status: {{ version.extraction_status }}
+        </li>
+      {% endfor %}
+      </ul>
+    </li>
+  {% endfor %}
+  </ul>
+{% endfor %}
+{% endblock %}

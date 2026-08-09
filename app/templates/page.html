@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Strona {{ page.page_index }}{% endblock %}
+{% block content %}
+<h1>Strona {{ page.page_index }}</h1>
+<a href="/versions/{{ version_id }}">← wróć do źródła</a>
+
+<div class="cols">
+  <div>
+    <img class="page-render" src="/pages/{{ page.id }}/image" alt="render strony {{ page.page_index }}">
+  </div>
+  <div>
+    <h3>Tekst warstwy PDF</h3>
+    <pre>{{ page.extracted_text }}</pre>
+    <h3>Bloki na tej stronie</h3>
+    {% for block in blocks %}
+      <div class="block block-{{ block.block_type }}">
+        <small>
+          [{{ block.block_type }}]
+          {% if block.section_id %}<a href="/sections/{{ block.section_id }}">sekcja</a>{% endif %}
+        </small>
+        <p>{{ block.text }}</p>
+      </div>
+    {% endfor %}
+  </div>
+</div>
+{% endblock %}
