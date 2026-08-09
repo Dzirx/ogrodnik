@@ -24,6 +24,7 @@ from app.db.models import (
     SourceVersion,
     Subject,
 )
+from app.extraction.conditions import resolve_conditions
 from app.extraction.context import build_context_bundle
 from app.extraction.llm import MODEL_NAME, PROMPT_VERSION, extract_statements
 from app.extraction.numbers import NumberCandidate, find_number_candidates
@@ -199,6 +200,8 @@ def _persist_statement(db, block, raw: dict, number_candidates, run, default_sub
         db.add(fact)
         db.flush()
         db.add(FactEvidence(fact_id=fact.id, evidence_id=evidence.id, role="primary"))
+
+    resolve_conditions(db, workspace_id, statement)
 
     if not ok:
         db.add(
