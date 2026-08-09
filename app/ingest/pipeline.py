@@ -3,7 +3,9 @@ import fitz
 from app.db.base import SessionLocal
 from app.db.models import SourcePage, SourceTranscriptSegment, SourceVersion
 from app.ingest import pdf as pdf_ingest
+from app.ingest import presentation as presentation_ingest
 from app.ingest import srt as srt_ingest
+from app.ingest import structure as structure_ingest
 from app.ingest.storage import download_bytes, ensure_bucket, upload_bytes
 
 
@@ -24,7 +26,11 @@ def ingest_source_version(source_version_id: int) -> None:
             _ingest_transcript(db, version, original_bytes)
         else:
             _ingest_pdf(db, version, source, original_bytes)
+        db.commit()
 
+        build_structure(source_version_id)
+
+        version = db.get(SourceVersion, source_version_id)
         version.extraction_status = "done"
         db.commit()
     except Exception:
@@ -36,6 +42,22 @@ def ingest_source_version(source_version_id: int) -> None:
         raise
     finally:
         db.close()
+
+
+def build_structure(source_version_id: int) -> None:
+    db = SessionLocal()
+    try:
+        version = db.get(SourceVersion, source_version_id)
+        kind = version.source.kind
+    finally:
+        db.close()
+
+    if kind == "transcript":
+        structure_ingest.build_transcript_structure(source_version_id)
+    elif kind == "pdf_presentation":
+        presentation_ingest.build_presentation_structure(source_version_id)
+    else:
+        structure_ingest.build_pdf_structure(source_version_id)
 
 
 def _ingest_transcript(db, version: SourceVersion, original_bytes: bytes) -> None:

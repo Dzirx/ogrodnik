@@ -8,6 +8,7 @@ from app.db.base import SessionLocal
 from app.db.models import Source, SourceVersion, Workspace
 from app.ingest.pdf import sha256_file
 from app.ingest.storage import ensure_bucket, upload_bytes
+from app.ingest.pipeline import build_structure
 from app.worker.queue import ingest_queue
 from app.worker.tasks import ingest_source_version
 
@@ -74,6 +75,16 @@ def ingest_file(args: argparse.Namespace) -> int:
         db.close()
 
 
+def rebuild_structure(args: argparse.Namespace) -> int:
+    job = ingest_queue.enqueue(build_structure, args.source_version_id, job_timeout=1800)
+    job = _wait_for_job(job)
+    print(f"rebuild-structure zakonczony: job={job.get_status()}")
+    if job.get_status() == "failed":
+        print(job.exc_info, file=sys.stderr)
+        return 1
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -91,6 +102,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_ingest.add_argument("--author", default=None)
     p_ingest.add_argument("--publisher", default=None)
     p_ingest.set_defaults(func=ingest_file)
+
+    p_rebuild = sub.add_parser(
+        "rebuild-structure",
+        help="Odbudowuje document_sections/source_blocks dla istniejacej source_version",
+    )
+    p_rebuild.add_argument("source_version_id", type=int)
+    p_rebuild.set_defaults(func=rebuild_structure)
 
     return parser
 
