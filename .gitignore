@@ -1,0 +1,18 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+data/
+minio-data/
+postgres-data/
+.DS_Store
+
+# Materiały źródłowe (PDF/PPTX/SRT) są duże (315MB) i nie należą do historii
+# git - żyją lokalnie i/lub w MinIO jako storage warstwy danych, patrz
+# docs/plans/etap-a-source-ingest.md.
+materialy/
+
