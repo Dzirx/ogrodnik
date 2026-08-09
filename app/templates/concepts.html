@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Pojęcia{% endblock %}
+{% block content %}
+<h1>Pojęcia (concepts)</h1>
+<table border="1" cellpadding="6" cellspacing="0">
+  <tr><th>code</th><th>label</th><th>data_type</th><th>jednostka</th><th>status</th><th>liczba faktów</th></tr>
+  {% for c in concepts %}
+  <tr>
+    <td><a href="/concepts/{{ c.id }}/facts">{{ c.code }}</a></td>
+    <td>{{ c.label }}</td>
+    <td>{{ c.data_type }}</td>
+    <td>{{ c.canonical_unit or "" }}</td>
+    <td>{{ c.status }}</td>
+    <td>{{ fact_counts[c.id] }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% endblock %}

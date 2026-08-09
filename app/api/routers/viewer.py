@@ -5,10 +5,16 @@ from sqlalchemy.orm import Session
 
 from app.db.base import get_db
 from app.db.models import (
+    Concept,
     DocumentSection,
+    Evidence,
+    Fact,
+    FactEvidence,
+    ReviewTask,
     Source,
     SourceBlock,
     SourcePage,
+    SourceStatement,
     SourceTranscriptSegment,
     SourceVersion,
     Workspace,
@@ -128,6 +134,60 @@ def page_image(page_id: int, db: Session = Depends(get_db)):
         raise HTTPException(404, "Render strony nie istnieje")
     data = download_bytes(page.rendered_object_key)
     return Response(content=data, media_type="image/png")
+
+
+@router.get("/review-tasks", response_class=HTMLResponse)
+def review_tasks_list(
+    request: Request,
+    task_type: str | None = None,
+    status: str = "open",
+    db: Session = Depends(get_db),
+):
+    query = db.query(ReviewTask).filter_by(status=status)
+    if task_type:
+        query = query.filter_by(task_type=task_type)
+    tasks = query.order_by(ReviewTask.id).limit(200).all()
+    return templates.TemplateResponse(
+        "review_tasks.html",
+        {"request": request, "tasks": tasks, "task_type": task_type, "status": status},
+    )
+
+
+@router.get("/concepts", response_class=HTMLResponse)
+def concepts_list(request: Request, db: Session = Depends(get_db)):
+    concepts = db.query(Concept).order_by(Concept.code).all()
+    fact_counts = {
+        concept.id: db.query(Fact).filter_by(concept_id=concept.id).count() for concept in concepts
+    }
+    return templates.TemplateResponse(
+        "concepts.html", {"request": request, "concepts": concepts, "fact_counts": fact_counts}
+    )
+
+
+@router.get("/concepts/{concept_id}/facts", response_class=HTMLResponse)
+def concept_facts(request: Request, concept_id: int, db: Session = Depends(get_db)):
+    concept = db.get(Concept, concept_id)
+    if concept is None:
+        raise HTTPException(404, "Koncept nie istnieje")
+
+    facts = db.query(Fact).filter_by(concept_id=concept_id).order_by(Fact.id).all()
+    fact_rows = []
+    for fact in facts:
+        statement = db.get(SourceStatement, fact.source_statement_id)
+        evidence_ids = [
+            fe.evidence_id for fe in db.query(FactEvidence).filter_by(fact_id=fact.id).all()
+        ]
+        evidences = db.query(Evidence).filter(Evidence.id.in_(evidence_ids)).all()
+        locators = []
+        for ev in evidences:
+            block = db.get(SourceBlock, ev.source_block_id)
+            page = db.get(SourcePage, block.page_id) if block and block.page_id else None
+            locators.append({"evidence": ev, "page": page})
+        fact_rows.append({"fact": fact, "statement": statement, "locators": locators})
+
+    return templates.TemplateResponse(
+        "concept_facts.html", {"request": request, "concept": concept, "fact_rows": fact_rows}
+    )
 
 
 def _build_section_tree(sections: list[DocumentSection]) -> list[dict]:

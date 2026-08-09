@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Kolejka weryfikacji{% endblock %}
+{% block content %}
+<h1>Kolejka weryfikacji</h1>
+<p>
+  Status: <strong>{{ status }}</strong>{% if task_type %}, typ: <strong>{{ task_type }}</strong>{% endif %}
+  — {{ tasks|length }} zadań (limit 200). Akcje (approve/reject) tylko przez CLI: <code>python -m app.cli decide &lt;id&gt; approve|reject</code>.
+</p>
+<p>
+  Filtruj typ:
+  <a href="/review-tasks?status={{ status }}">wszystkie</a>
+  {% for t in ["structure_review", "extraction_review", "condition_review", "conflict_review"] %}
+    | <a href="/review-tasks?status={{ status }}&task_type={{ t }}">{{ t }}</a>
+  {% endfor %}
+</p>
+{% if tasks %}
+<table border="1" cellpadding="6" cellspacing="0">
+  <tr><th>#</th><th>typ</th><th>cel</th><th>pytanie</th></tr>
+  {% for t in tasks %}
+  <tr>
+    <td>{{ t.id }}</td>
+    <td>{{ t.task_type }}</td>
+    <td>{{ t.target_type }}={{ t.target_id }}</td>
+    <td><pre>{{ t.question_json }}</pre></td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>Brak zadań spełniających kryteria.</p>
+{% endif %}
+{% endblock %}

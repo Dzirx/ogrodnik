@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Fakty: {{ concept.code }}{% endblock %}
+{% block content %}
+<h1>{{ concept.label }} <small>({{ concept.code }})</small></h1>
+<a href="/concepts">← wszystkie pojęcia</a>
+
+{% for row in fact_rows %}
+  <div class="block {% if row.fact.status == 'approved' %}block-heading{% endif %}">
+    <p>
+      <strong>{{ row.fact.original_value_json }}</strong>
+      — status: <strong>{{ row.fact.status }}</strong>
+      {% if row.fact.review_reason %}<span class="needs-review">{{ row.fact.review_reason }}</span>{% endif %}
+    </p>
+    <p><small>warunek: {{ row.fact.conditions_json }}</small></p>
+    {% if row.statement %}<p>{{ row.statement.text }}</p>{% endif %}
+    <p>Dowody:
+      {% for loc in row.locators %}
+        {% if loc.page %}
+          <a href="/versions/{{ loc.page.source_version_id }}/pages/{{ loc.page.page_index }}">strona {{ loc.page.page_index }}</a>
+        {% endif %}
+        „{{ loc.evidence.quote_text }}"
+      {% endfor %}
+    </p>
+  </div>
+{% else %}
+  <p>Brak faktów dla tego pojęcia.</p>
+{% endfor %}
+{% endblock %}
