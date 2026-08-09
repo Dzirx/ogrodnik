@@ -10,6 +10,8 @@ from app.ingest.pdf import sha256_file
 from app.ingest.storage import ensure_bucket, upload_bytes
 from app.ingest.pipeline import build_structure
 from app.worker.queue import ingest_queue
+from app.extraction.decisions import decide as decide_review_task
+from app.extraction.decisions import list_review_tasks
 from app.worker.tasks import extract_facts, ingest_source_version, resolve_conditions, sync_to_qdrant
 
 
@@ -139,6 +141,32 @@ def resolve_conditions_cmd(args: argparse.Namespace) -> int:
     return 0
 
 
+def list_review_tasks_cmd(args: argparse.Namespace) -> int:
+    tasks = list_review_tasks(task_type=args.type, status=args.status, limit=args.limit)
+    if not tasks:
+        print("Brak zadan spelniajacych kryteria.")
+        return 0
+    for t in tasks:
+        print(f"#{t['id']} [{t['task_type']}] {t['target_type']}={t['target_id']} question={t['question']}")
+    return 0
+
+
+def decide_cmd(args: argparse.Namespace) -> int:
+    try:
+        summary = decide_review_task(
+            task_id=args.task_id,
+            action=args.action,
+            merge_into=args.merge_into,
+            decided_by=args.decided_by,
+            note=args.note,
+        )
+    except ValueError as exc:
+        print(f"BLAD: {exc}", file=sys.stderr)
+        return 1
+    print(summary)
+    return 0
+
+
 def search(args: argparse.Namespace) -> int:
     from app.config import settings
     from app.indexing.embeddings import embed_texts
@@ -191,6 +219,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_resolve.add_argument("source_version_id", type=int)
     p_resolve.set_defaults(func=resolve_conditions_cmd)
+
+    p_list = sub.add_parser("list-review-tasks", help="Lista zadan w kolejce weryfikacji")
+    p_list.add_argument("--type", default=None, choices=["structure_review", "extraction_review", "condition_review", "conflict_review"])
+    p_list.add_argument("--status", default="open", choices=["open", "resolved"])
+    p_list.add_argument("--limit", type=int, default=20)
+    p_list.set_defaults(func=list_review_tasks_cmd)
+
+    p_decide = sub.add_parser("decide", help="Rozstrzyga zadanie z kolejki weryfikacji")
+    p_decide.add_argument("task_id", type=int)
+    p_decide.add_argument("action", choices=["approve", "reject"])
+    p_decide.add_argument("--merge-into", default=None, help="Kod istniejacej condition_value do scalenia aliasu (tylko condition_review)")
+    p_decide.add_argument("--decided-by", default="redaktor")
+    p_decide.add_argument("--note", default=None)
+    p_decide.set_defaults(func=decide_cmd)
 
     p_search = sub.add_parser("search", help="Testowe zapytanie semantyczne do Qdrant")
     p_search.add_argument("query")
