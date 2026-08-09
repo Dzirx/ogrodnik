@@ -24,6 +24,10 @@ _PH_PREFIX = r"(?:(pH)\s*)?"
 
 RATIO_RE = re.compile(rf"({NUMBER})\s*[x×]\s*({NUMBER}){_UNIT_SUFFIX}", re.IGNORECASE)
 RANGE_RE = re.compile(rf"{_PH_PREFIX}({NUMBER})\s*[-–—]\s*({NUMBER}){_UNIT_SUFFIX}", re.IGNORECASE)
+# "od X do Y" - polski zapis zakresu bez myslnika (np. "pH od 5,5 do 5,8").
+WORD_RANGE_RE = re.compile(
+    rf"{_PH_PREFIX}od\s+({NUMBER})\s+do\s+({NUMBER}){_UNIT_SUFFIX}", re.IGNORECASE
+)
 SCALAR_RE = re.compile(rf"{_PH_PREFIX}({NUMBER}){_UNIT_SUFFIX}", re.IGNORECASE)
 
 
@@ -56,6 +60,20 @@ def find_number_candidates(text: str) -> list[NumberCandidate]:
         claimed.append((m.start(), m.end()))
 
     for m in RANGE_RE.finditer(text):
+        if not is_free(m.start(), m.end()):
+            continue
+        ph, lo, hi, unit = m.groups()
+        matches.append(
+            (
+                m.start(),
+                m.end(),
+                m.group(0),
+                {"type": "range", "min": _to_float(lo), "max": _to_float(hi), "unit": unit or ("pH" if ph else None)},
+            )
+        )
+        claimed.append((m.start(), m.end()))
+
+    for m in WORD_RANGE_RE.finditer(text):
         if not is_free(m.start(), m.end()):
             continue
         ph, lo, hi, unit = m.groups()

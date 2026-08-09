@@ -72,3 +72,18 @@ def test_mm_is_not_truncated_to_m():
 def test_percent_unit_before_whitespace():
     candidates = find_number_candidates("Wilgotnosc gleby powinna wynosic 50% pojemnosci wodnej.")
     assert candidates[0].parsed == {"type": "scalar", "value": 50.0, "unit": "%"}
+
+
+def test_word_range_od_do_is_recognized_as_single_range_not_two_scalars():
+    """Regresja: 'wartosc pH od 5,5 do 5,8' bylo wczesniej lapane jako dwa
+    osobne skalary (5,5 i 5,8), co LLM zapisywal jako dwa rozne fakty
+    zamiast jednego zakresu."""
+    candidates = find_number_candidates("wartość pH od 5,5 do 5,8")
+    assert len(candidates) == 1
+    assert candidates[0].parsed == {"type": "range", "min": 5.5, "max": 5.8, "unit": "pH"}
+
+
+def test_word_range_with_known_suffix_unit():
+    candidates = find_number_candidates("odstep od 40 do 60 cm")
+    assert len(candidates) == 1
+    assert candidates[0].parsed == {"type": "range", "min": 40.0, "max": 60.0, "unit": "cm"}

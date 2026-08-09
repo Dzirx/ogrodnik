@@ -16,3 +16,6 @@ postgres-data/
 # docs/plans/etap-a-source-ingest.md.
 materialy/
 
+# Artefakty harnessu Claude Code (per-sesja), nie czesc projektu.
+.claude/scheduled_tasks.lock
+

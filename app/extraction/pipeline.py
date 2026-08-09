@@ -1,0 +1,211 @@
+"""Etap 5 orkiestracja (architektura, sekcja 8): extract_facts_for_version.
+
+Iteruje source_blocks danej wersji (bez table_candidate - to Etap E per
+kryterium akceptacji #10), buduje context_bundle i kandydatow liczb, woła
+LLM, waliduje deterministycznie i zapisuje source_statements/facts/evidence.
+Kazdy nieprzechodzacy walidacji wpis dostaje status=pending_review i
+review_task, zamiast trafic do generowania.
+"""
+
+from datetime import datetime
+
+from app.db.base import SessionLocal
+from app.db.models import (
+    Concept,
+    ConditionDimension,
+    DocumentSection,
+    Evidence,
+    Fact,
+    FactEvidence,
+    PipelineRun,
+    ReviewTask,
+    SourceBlock,
+    SourceStatement,
+    SourceVersion,
+    Subject,
+)
+from app.extraction.context import build_context_bundle
+from app.extraction.llm import MODEL_NAME, PROMPT_VERSION, extract_statements
+from app.extraction.numbers import NumberCandidate, find_number_candidates
+from app.extraction.validate import validate_statement
+
+CODE_VERSION = "b4"
+
+
+def extract_facts_for_version(source_version_id: int) -> None:
+    db = SessionLocal()
+    run = None
+    try:
+        version = db.get(SourceVersion, source_version_id)
+        if version is None:
+            raise ValueError(f"source_version {source_version_id} nie istnieje")
+        workspace_id = version.source.workspace_id
+
+        run = PipelineRun(
+            run_type="extraction",
+            input_version_id=version.id,
+            model_name=MODEL_NAME,
+            prompt_version=PROMPT_VERSION,
+            code_version=CODE_VERSION,
+            status="running",
+        )
+        db.add(run)
+        db.commit()
+
+        known_concepts = [
+            {"code": c.code, "label": c.label}
+            for c in db.query(Concept).filter_by(workspace_id=workspace_id).all()
+        ]
+        known_dimensions = [
+            {"code": d.code, "label": d.label}
+            for d in db.query(ConditionDimension).filter_by(workspace_id=workspace_id).all()
+        ]
+        default_subject = (
+            db.query(Subject).filter_by(workspace_id=workspace_id, name="pomidor").one_or_none()
+        )
+
+        blocks = (
+            db.query(SourceBlock)
+            .join(DocumentSection, DocumentSection.id == SourceBlock.section_id)
+            .filter(
+                DocumentSection.source_version_id == source_version_id,
+                SourceBlock.block_type != "table_candidate",
+            )
+            .order_by(SourceBlock.id)
+            .all()
+        )
+
+        for block in blocks:
+            process_block(db, block, run, known_concepts, known_dimensions, default_subject, workspace_id)
+
+        run.status = "done"
+        run.finished_at = datetime.utcnow()
+        db.commit()
+    except Exception:
+        db.rollback()
+        if run is not None:
+            db.refresh(run)
+            run.status = "error"
+            run.finished_at = datetime.utcnow()
+            db.commit()
+        raise
+    finally:
+        db.close()
+
+
+def process_block(db, block, run, known_concepts, known_dimensions, default_subject, workspace_id) -> None:
+    number_candidates = find_number_candidates(block.text)
+    context_bundle = build_context_bundle(db, block)
+    result = extract_statements(context_bundle, number_candidates, known_concepts, known_dimensions)
+
+    for raw in result.get("statements", []):
+        _persist_statement(db, block, raw, number_candidates, run, default_subject, workspace_id)
+    db.commit()
+
+
+def _resolve_concept(db, concept_code: str | None, workspace_id: int) -> Concept | None:
+    if not concept_code:
+        return None
+    if concept_code.startswith("new:"):
+        label = concept_code[len("new:") :].strip() or concept_code
+        existing = db.query(Concept).filter_by(workspace_id=workspace_id, code=label).one_or_none()
+        if existing:
+            return existing
+        concept = Concept(
+            workspace_id=workspace_id, code=label, label=label, data_type="text", status="candidate"
+        )
+        db.add(concept)
+        db.flush()
+        return concept
+    return db.query(Concept).filter_by(workspace_id=workspace_id, code=concept_code).one_or_none()
+
+
+def _build_value_json(raw: dict, number_candidates: list[NumberCandidate]) -> dict:
+    idx = raw.get("number_candidate_index")
+    if idx is not None:
+        matching = next((c for c in number_candidates if c.index == idx), None)
+        if matching is not None:
+            return matching.parsed
+    if raw.get("value_text"):
+        return {"type": "text", "value": raw["value_text"]}
+    return {"type": "text", "value": raw["evidence_quote"]}
+
+
+def _build_conditions_json(raw: dict) -> dict:
+    conditions_raw = raw.get("conditions_raw") or []
+    if not conditions_raw:
+        return {"context_state": "not_stated", "items": []}
+    return {
+        "context_state": "unknown",  # mapowanie na condition_values to Etap 6 (B5)
+        "items": [
+            {
+                "dimension": c["dimension_hint"],
+                "value": None,
+                "raw_text": c["value_text"],
+                "mapping_status": "unmapped",
+            }
+            for c in conditions_raw
+        ],
+    }
+
+
+def _persist_statement(db, block, raw: dict, number_candidates, run, default_subject, workspace_id) -> None:
+    concept = _resolve_concept(db, raw.get("concept_code"), workspace_id)
+    ok, review_reason, offsets = validate_statement(raw, number_candidates, concept, block.text)
+    start_offset, end_offset = offsets if offsets else (0, 0)
+
+    evidence = Evidence(
+        source_block_id=block.id,
+        quote_text=raw["evidence_quote"],
+        start_offset=start_offset,
+        end_offset=end_offset,
+        locator_json={"source_block_id": block.id},
+        evidence_status="draft",
+    )
+    db.add(evidence)
+    db.flush()
+
+    source_version_id = block.section.source_version_id if block.section else None
+    conditions_json = _build_conditions_json(raw)
+    status = "candidate" if ok else "pending_review"
+
+    statement = SourceStatement(
+        source_version_id=source_version_id,
+        subject_id=default_subject.id if default_subject else None,
+        statement_kind=raw["statement_kind"],
+        assertion_mode=raw["assertion_mode"],
+        text=raw["evidence_quote"],
+        evidence_id=evidence.id,
+        conditions_json=conditions_json,
+        extraction_run_id=run.id,
+        status=status,
+        review_reason=review_reason,
+    )
+    db.add(statement)
+    db.flush()
+
+    has_value = raw.get("number_candidate_index") is not None or bool(raw.get("value_text"))
+    if concept is not None and has_value and raw["statement_kind"] != "irrelevant_or_administrative":
+        fact = Fact(
+            source_statement_id=statement.id,
+            subject_id=default_subject.id if default_subject else None,
+            concept_id=concept.id,
+            original_value_json=_build_value_json(raw, number_candidates),
+            original_value_text=raw.get("value_text"),
+            conditions_json=conditions_json,
+            status=status,
+            review_reason=review_reason,
+        )
+        db.add(fact)
+        db.flush()
+        db.add(FactEvidence(fact_id=fact.id, evidence_id=evidence.id, role="primary"))
+
+    if not ok:
+        db.add(
+            ReviewTask(
+                task_type="extraction_review",
+                target_type="source_statement",
+                target_id=statement.id,
+                question_json={"reason": review_reason, "evidence_quote": raw["evidence_quote"]},
+            )
+        )
