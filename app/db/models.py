@@ -149,6 +149,9 @@ class SourceBlock(Base):
         ForeignKey("source_transcript_segments.id"), nullable=True
     )
 
+    section: Mapped["DocumentSection | None"] = relationship()
+    page: Mapped["SourcePage | None"] = relationship()
+
 
 class SourceVisualAsset(Base):
     __tablename__ = "source_visual_assets"

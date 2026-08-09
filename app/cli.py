@@ -10,7 +10,7 @@ from app.ingest.pdf import sha256_file
 from app.ingest.storage import ensure_bucket, upload_bytes
 from app.ingest.pipeline import build_structure
 from app.worker.queue import ingest_queue
-from app.worker.tasks import ingest_source_version
+from app.worker.tasks import ingest_source_version, sync_to_qdrant
 
 
 def _get_or_create_workspace(db, name: str) -> Workspace:
@@ -85,6 +85,30 @@ def rebuild_structure(args: argparse.Namespace) -> int:
     return 0
 
 
+def sync_qdrant(args: argparse.Namespace) -> int:
+    job = ingest_queue.enqueue(sync_to_qdrant, args.source_version_id, job_timeout=1800)
+    job = _wait_for_job(job)
+    print(f"sync-qdrant zakonczony: job={job.get_status()}")
+    if job.get_status() == "failed":
+        print(job.exc_info, file=sys.stderr)
+        return 1
+    return 0
+
+
+def search(args: argparse.Namespace) -> int:
+    from app.config import settings
+    from app.indexing.embeddings import embed_texts
+    from app.indexing.qdrant_client import get_client
+
+    vector = embed_texts([args.query])[0]
+    results = get_client().search(
+        collection_name=settings.qdrant_collection, query_vector=vector, limit=args.limit
+    )
+    for r in results:
+        print(f"score={r.score:.4f} heading={r.payload.get('heading_path')} block_id={r.payload.get('source_block_id')}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -109,6 +133,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_rebuild.add_argument("source_version_id", type=int)
     p_rebuild.set_defaults(func=rebuild_structure)
+
+    p_sync = sub.add_parser("sync-qdrant", help="Synchronizuje source_blocks danej wersji z Qdrant")
+    p_sync.add_argument("source_version_id", type=int)
+    p_sync.set_defaults(func=sync_qdrant)
+
+    p_search = sub.add_parser("search", help="Testowe zapytanie semantyczne do Qdrant")
+    p_search.add_argument("query")
+    p_search.add_argument("--limit", type=int, default=5)
+    p_search.set_defaults(func=search)
 
     return parser
 

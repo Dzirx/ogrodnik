@@ -2,6 +2,7 @@ import fitz
 
 from app.db.base import SessionLocal
 from app.db.models import SourcePage, SourceTranscriptSegment, SourceVersion
+from app.indexing.sync import sync_source_version
 from app.ingest import pdf as pdf_ingest
 from app.ingest import presentation as presentation_ingest
 from app.ingest import srt as srt_ingest
@@ -29,6 +30,7 @@ def ingest_source_version(source_version_id: int) -> None:
         db.commit()
 
         build_structure(source_version_id)
+        sync_source_version(source_version_id)
 
         version = db.get(SourceVersion, source_version_id)
         version.extraction_status = "done"
