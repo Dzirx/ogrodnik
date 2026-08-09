@@ -28,28 +28,39 @@ def _wait_for_job(job: Job, poll_interval: float = 1.0) -> Job:
     return job
 
 
-def ingest_file(args: argparse.Namespace) -> int:
+def register_and_ingest(
+    path: str,
+    kind: str,
+    source_role: str,
+    title: str,
+    workspace: str = "pomidor",
+    author: str | None = None,
+    publisher: str | None = None,
+) -> bool:
+    """Rejestruje source+source_version, wysyla do kolejki 'ingest' i czeka
+    na wynik. Uzywane przez CLI ingest-file oraz scripts/seed_sources.py.
+    Zwraca True, jesli ingest zakonczyl sie statusem 'done'."""
     db = SessionLocal()
     try:
-        workspace = _get_or_create_workspace(db, args.workspace)
+        ws = _get_or_create_workspace(db, workspace)
 
         source = Source(
-            workspace_id=workspace.id,
-            kind=args.kind,
-            title=args.title,
-            author=args.author,
-            publisher=args.publisher,
-            source_role=args.source_role,
+            workspace_id=ws.id,
+            kind=kind,
+            title=title,
+            author=author,
+            publisher=publisher,
+            source_role=source_role,
             rights_status="confirmed",
         )
         db.add(source)
         db.commit()
 
-        sha256 = sha256_file(args.path)
-        with open(args.path, "rb") as f:
+        sha256 = sha256_file(path)
+        with open(path, "rb") as f:
             original_bytes = f.read()
 
-        ext = args.path.rsplit(".", 1)[-1]
+        ext = path.rsplit(".", 1)[-1]
         object_key = f"sources/{source.id}/original.{ext}"
         ensure_bucket()
         upload_bytes(object_key, original_bytes)
@@ -70,9 +81,22 @@ def ingest_file(args: argparse.Namespace) -> int:
         print(f"Status ingestu: {version.extraction_status} (job={job.get_status()})")
         if job.get_status() == "failed":
             print(job.exc_info, file=sys.stderr)
-        return 0 if version.extraction_status == "done" else 1
+        return version.extraction_status == "done"
     finally:
         db.close()
+
+
+def ingest_file(args: argparse.Namespace) -> int:
+    ok = register_and_ingest(
+        path=args.path,
+        kind=args.kind,
+        source_role=args.source_role,
+        title=args.title,
+        workspace=args.workspace,
+        author=args.author,
+        publisher=args.publisher,
+    )
+    return 0 if ok else 1
 
 
 def rebuild_structure(args: argparse.Namespace) -> int:
