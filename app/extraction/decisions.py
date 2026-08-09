@@ -149,3 +149,36 @@ def _decide_condition(db, task: ReviewTask, approve: bool, merge_into: str | Non
 def _resolve_task(db, task: ReviewTask) -> None:
     task.status = "resolved"
     task.resolved_at = datetime.utcnow()
+
+
+def approve_fact(fact_id: int, decided_by: str = "redaktor", note: str | None = None) -> str:
+    """Bezposrednie przejscie candidate -> approved bez review_task (§6.3:
+    candidate moze przejsc w approved bez posrednictwa pending_review -
+    dotyczy faktow, ktore przeszly walidacje automatyczna i redaktor po
+    przegladzie potwierdza je recznie, bez wczesniej wykrytego problemu)."""
+    db = SessionLocal()
+    try:
+        fact = db.get(Fact, fact_id)
+        if fact is None:
+            raise ValueError(f"fact {fact_id} nie istnieje")
+        if fact.status not in ("candidate", "pending_review"):
+            raise ValueError(f"fact {fact_id} ma status '{fact.status}', nie mozna zatwierdzic")
+
+        fact.status = "approved"
+        statement = db.get(SourceStatement, fact.source_statement_id)
+        if statement is not None and statement.status in ("candidate", "pending_review"):
+            statement.status = "approved"
+
+        db.add(
+            Decision(
+                task_id=None,
+                decision_type="approve_fact",
+                payload_json={"fact_id": fact.id},
+                decided_by=decided_by,
+                note=note,
+            )
+        )
+        db.commit()
+        return f"fact {fact.id} -> approved"
+    finally:
+        db.close()

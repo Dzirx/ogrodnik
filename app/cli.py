@@ -10,6 +10,8 @@ from app.ingest.pdf import sha256_file
 from app.ingest.storage import ensure_bucket, upload_bytes
 from app.ingest.pipeline import build_structure
 from app.worker.queue import ingest_queue
+from app.extraction.compare import compare_facts
+from app.extraction.decisions import approve_fact
 from app.extraction.decisions import decide as decide_review_task
 from app.extraction.decisions import list_review_tasks
 from app.worker.tasks import extract_facts, ingest_source_version, resolve_conditions, sync_to_qdrant
@@ -167,6 +169,38 @@ def decide_cmd(args: argparse.Namespace) -> int:
     return 0
 
 
+def approve_fact_cmd(args: argparse.Namespace) -> int:
+    try:
+        summary = approve_fact(args.fact_id, decided_by=args.decided_by, note=args.note)
+    except ValueError as exc:
+        print(f"BLAD: {exc}", file=sys.stderr)
+        return 1
+    print(summary)
+    return 0
+
+
+def compare_facts_cmd(args: argparse.Namespace) -> int:
+    from app.db.models import Concept, Subject
+
+    db = SessionLocal()
+    try:
+        subject = db.query(Subject).filter_by(name=args.subject).one_or_none()
+        concept = db.query(Concept).filter_by(code=args.concept).one_or_none()
+        if subject is None:
+            print(f"BLAD: subject '{args.subject}' nie istnieje", file=sys.stderr)
+            return 1
+        if concept is None:
+            print(f"BLAD: concept '{args.concept}' nie istnieje", file=sys.stderr)
+            return 1
+        subject_id, concept_id = subject.id, concept.id
+    finally:
+        db.close()
+
+    result = compare_facts(subject_id, concept_id)
+    print(result)
+    return 0
+
+
 def search(args: argparse.Namespace) -> int:
     from app.config import settings
     from app.indexing.embeddings import embed_texts
@@ -233,6 +267,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_decide.add_argument("--decided-by", default="redaktor")
     p_decide.add_argument("--note", default=None)
     p_decide.set_defaults(func=decide_cmd)
+
+    p_approve_fact = sub.add_parser(
+        "approve-fact", help="Bezposrednio zatwierdza fact (candidate -> approved) bez review_task"
+    )
+    p_approve_fact.add_argument("fact_id", type=int)
+    p_approve_fact.add_argument("--decided-by", default="redaktor")
+    p_approve_fact.add_argument("--note", default=None)
+    p_approve_fact.set_defaults(func=approve_fact_cmd)
+
+    p_compare = sub.add_parser("compare-facts", help="Porownuje zatwierdzone facts dla subject+concept")
+    p_compare.add_argument("--subject", required=True)
+    p_compare.add_argument("--concept", required=True)
+    p_compare.set_defaults(func=compare_facts_cmd)
 
     p_search = sub.add_parser("search", help="Testowe zapytanie semantyczne do Qdrant")
     p_search.add_argument("query")
