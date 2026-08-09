@@ -213,9 +213,9 @@ class ReviewTask(Base):
     __tablename__ = "review_tasks"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    # task_type: structure_review (jedyny typ w Etapie A)
+    # task_type: structure_review | extraction_review | condition_review | conflict_review
     task_type: Mapped[str] = mapped_column(String(32))
-    # target_type: document_section
+    # target_type: document_section | source_statement | fact | condition_value | conflict_group
     target_type: Mapped[str] = mapped_column(String(32))
     target_id: Mapped[int] = mapped_column(Integer)
     priority: Mapped[int] = mapped_column(Integer, default=0)
@@ -224,3 +224,205 @@ class ReviewTask(Base):
     question_json: Mapped[dict] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+# --- Etap B: slowniki, fakty, kolejka decyzji ---------------------------
+
+
+class Subject(Base):
+    __tablename__ = "subjects"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"))
+    name: Mapped[str] = mapped_column(String(255))
+    category: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    parent_id: Mapped[int | None] = mapped_column(ForeignKey("subjects.id"), nullable=True)
+    # status: candidate | approved | rejected | superseded
+    status: Mapped[str] = mapped_column(String(32), default="candidate")
+
+
+class Concept(Base):
+    __tablename__ = "concepts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"))
+    code: Mapped[str] = mapped_column(String(64))
+    label: Mapped[str] = mapped_column(String(255))
+    # data_type: numeric | text | categorical
+    data_type: Mapped[str] = mapped_column(String(32), default="numeric")
+    canonical_unit: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="candidate")
+
+    __table_args__ = (UniqueConstraint("workspace_id", "code"),)
+
+
+class ConceptAlias(Base):
+    __tablename__ = "concept_aliases"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    concept_id: Mapped[int] = mapped_column(ForeignKey("concepts.id"), index=True)
+    alias_text: Mapped[str] = mapped_column(String(255))
+    scope: Mapped[str] = mapped_column(String(32), default="workspace")
+    confirmed_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="candidate")
+
+
+class ConditionDimension(Base):
+    __tablename__ = "condition_dimensions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"))
+    code: Mapped[str] = mapped_column(String(64))
+    label: Mapped[str] = mapped_column(String(255))
+    status: Mapped[str] = mapped_column(String(32), default="candidate")
+
+    __table_args__ = (UniqueConstraint("workspace_id", "code"),)
+
+
+class ConditionValue(Base):
+    __tablename__ = "condition_values"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    dimension_id: Mapped[int] = mapped_column(ForeignKey("condition_dimensions.id"), index=True)
+    code: Mapped[str] = mapped_column(String(64))
+    label: Mapped[str] = mapped_column(String(255))
+    parent_value_id: Mapped[int | None] = mapped_column(
+        ForeignKey("condition_values.id"), nullable=True
+    )
+    status: Mapped[str] = mapped_column(String(32), default="candidate")
+
+    __table_args__ = (UniqueConstraint("dimension_id", "code"),)
+
+
+class ConditionAlias(Base):
+    __tablename__ = "condition_aliases"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    dimension_id: Mapped[int] = mapped_column(ForeignKey("condition_dimensions.id"), index=True)
+    value_id: Mapped[int] = mapped_column(ForeignKey("condition_values.id"), index=True)
+    alias_text: Mapped[str] = mapped_column(String(255))
+    scope: Mapped[str] = mapped_column(String(32), default="workspace")
+    confirmed_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="approved")
+
+
+class PipelineRun(Base):
+    __tablename__ = "pipeline_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    # run_type: extraction | comparison
+    run_type: Mapped[str] = mapped_column(String(32))
+    input_version_id: Mapped[int | None] = mapped_column(
+        ForeignKey("source_versions.id"), nullable=True
+    )
+    model_name: Mapped[str] = mapped_column(String(64))
+    prompt_version: Mapped[str] = mapped_column(String(32))
+    code_version: Mapped[str] = mapped_column(String(32), default="b1")
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # status: running | done | error
+    status: Mapped[str] = mapped_column(String(32), default="running")
+
+
+class SourceStatement(Base):
+    __tablename__ = "source_statements"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_version_id: Mapped[int] = mapped_column(
+        ForeignKey("source_versions.id"), index=True
+    )
+    subject_id: Mapped[int | None] = mapped_column(ForeignKey("subjects.id"), nullable=True)
+    # statement_kind: descriptive_fact | recommendation | practice_observation | opinion
+    #                 | regulatory_instruction | procedure | irrelevant_or_administrative
+    statement_kind: Mapped[str] = mapped_column(String(32))
+    # assertion_mode: is | should | must | may | author_recommends | speaker_observes
+    #                 | speaker_opines | conditional | uncertain
+    assertion_mode: Mapped[str] = mapped_column(String(32))
+    text: Mapped[str] = mapped_column(Text)
+    evidence_id: Mapped[int | None] = mapped_column(ForeignKey("evidence.id"), nullable=True)
+    conditions_json: Mapped[dict] = mapped_column(JSONB, default=dict)
+    extraction_run_id: Mapped[int | None] = mapped_column(
+        ForeignKey("pipeline_runs.id"), nullable=True
+    )
+    # status: candidate | approved | pending_review | rejected | superseded
+    status: Mapped[str] = mapped_column(String(32), default="candidate")
+    review_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class Fact(Base):
+    __tablename__ = "facts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_statement_id: Mapped[int] = mapped_column(
+        ForeignKey("source_statements.id"), index=True
+    )
+    subject_id: Mapped[int | None] = mapped_column(ForeignKey("subjects.id"), nullable=True)
+    concept_id: Mapped[int | None] = mapped_column(
+        ForeignKey("concepts.id"), nullable=True, index=True
+    )
+    original_value_json: Mapped[dict] = mapped_column(JSONB)
+    normalized_value_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    original_value_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    conditions_json: Mapped[dict] = mapped_column(JSONB, default=dict)
+    context_signature: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # status: candidate | approved | pending_review | rejected | superseded
+    status: Mapped[str] = mapped_column(String(32), default="candidate")
+    review_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class FactEvidence(Base):
+    __tablename__ = "fact_evidence"
+
+    fact_id: Mapped[int] = mapped_column(ForeignKey("facts.id"), primary_key=True)
+    evidence_id: Mapped[int] = mapped_column(ForeignKey("evidence.id"), primary_key=True)
+    # role: primary | supporting
+    role: Mapped[str] = mapped_column(String(32), default="primary")
+
+
+class Decision(Base):
+    __tablename__ = "decisions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    task_id: Mapped[int | None] = mapped_column(ForeignKey("review_tasks.id"), nullable=True)
+    decision_type: Mapped[str] = mapped_column(String(64))
+    payload_json: Mapped[dict] = mapped_column(JSONB, default=dict)
+    decided_by: Mapped[str] = mapped_column(String(128), default="redaktor")
+    decided_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class ComparisonRun(Base):
+    __tablename__ = "comparison_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    subject_id: Mapped[int] = mapped_column(ForeignKey("subjects.id"))
+    concept_id: Mapped[int] = mapped_column(ForeignKey("concepts.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    algorithm_version: Mapped[str] = mapped_column(String(32), default="b7")
+
+
+class ConflictGroup(Base):
+    __tablename__ = "conflict_groups"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    comparison_run_id: Mapped[int] = mapped_column(
+        ForeignKey("comparison_runs.id"), index=True
+    )
+    subject_id: Mapped[int] = mapped_column(ForeignKey("subjects.id"))
+    concept_id: Mapped[int] = mapped_column(ForeignKey("concepts.id"))
+    # classification: same_value | real_conflict | conditional_variants | unknown_context
+    #                 | needs_review
+    classification: Mapped[str] = mapped_column(String(32))
+    # context_state: complete | partial | unknown | not_stated
+    context_state: Mapped[str] = mapped_column(String(32))
+    # status: open | resolved
+    status: Mapped[str] = mapped_column(String(32), default="open")
+
+
+class ConflictMember(Base):
+    __tablename__ = "conflict_members"
+
+    conflict_group_id: Mapped[int] = mapped_column(
+        ForeignKey("conflict_groups.id"), primary_key=True
+    )
+    fact_id: Mapped[int] = mapped_column(ForeignKey("facts.id"), primary_key=True)
