@@ -1,0 +1,185 @@
+"""process_block/extract_facts_for_version z zamockowanym LLM (jak
+test_qdrant_sync_idempotent.py w Etapie A) - bez sieci/kosztow w testach."""
+
+from unittest.mock import MagicMock
+
+import pytest
+
+from app.db.base import SessionLocal
+from app.db.models import (
+    Concept,
+    DocumentSection,
+    Evidence,
+    Fact,
+    FactEvidence,
+    PipelineRun,
+    ReviewTask,
+    Source,
+    SourceBlock,
+    SourceStatement,
+    SourceVersion,
+    Subject,
+    Workspace,
+)
+from app.extraction import pipeline as pipeline_module
+
+
+@pytest.fixture
+def scenario():
+    db = SessionLocal()
+    ws = Workspace(name="pytest-tmp-pipeline")
+    db.add(ws)
+    db.commit()
+    subject = Subject(workspace_id=ws.id, name="pomidor", status="approved")
+    db.add(subject)
+    db.commit()
+    concept = Concept(workspace_id=ws.id, code="ph", label="Odczyn pH", data_type="numeric", canonical_unit=None, status="approved")
+    db.add(concept)
+    db.commit()
+    source = Source(workspace_id=ws.id, kind="pdf_book", title="T", source_role="poradnik", rights_status="confirmed")
+    db.add(source)
+    db.commit()
+    version = SourceVersion(source_id=source.id, sha256="x", object_key="u")
+    db.add(version)
+    db.commit()
+    section = DocumentSection(
+        source_version_id=version.id, parent_section_id=None, title="Test", level=1,
+        path_json=["Test"], sequence_no=0, structure_confidence=1.0, review_status="ok",
+    )
+    db.add(section)
+    db.commit()
+    block = SourceBlock(
+        section_id=section.id, sequence_no=0, block_type="paragraph",
+        text="Optymalne podłoże ma pH 6,0-6,5.", heading_path_json=["Test"],
+    )
+    db.add(block)
+    db.commit()
+    run = PipelineRun(run_type="extraction", input_version_id=version.id, model_name="test", prompt_version="test", status="running")
+    db.add(run)
+    db.commit()
+
+    yield db, ws.id, subject, block, run
+
+    fact_ids = [f.id for f in db.query(Fact).join(SourceStatement).filter(SourceStatement.source_version_id == version.id).all()]
+    statement_ids = [st.id for st in db.query(SourceStatement).filter_by(source_version_id=version.id).all()]
+    evidence_ids = [st.evidence_id for st in db.query(SourceStatement).filter(SourceStatement.id.in_(statement_ids)).all() if st.evidence_id]
+    db.query(ReviewTask).filter(ReviewTask.target_type == "source_statement", ReviewTask.target_id.in_(statement_ids)).delete(synchronize_session=False)
+    db.query(FactEvidence).filter(FactEvidence.fact_id.in_(fact_ids)).delete(synchronize_session=False)
+    db.query(Fact).filter(Fact.id.in_(fact_ids)).delete(synchronize_session=False)
+    db.query(SourceStatement).filter(SourceStatement.id.in_(statement_ids)).delete(synchronize_session=False)
+    db.query(Evidence).filter(Evidence.id.in_(evidence_ids)).delete(synchronize_session=False)
+    db.query(PipelineRun).filter_by(id=run.id).delete()
+    db.query(SourceBlock).filter_by(id=block.id).delete()
+    db.query(DocumentSection).filter_by(id=section.id).delete()
+    db.query(SourceVersion).filter_by(id=version.id).delete()
+    db.query(Source).filter_by(id=source.id).delete()
+    db.query(Concept).filter_by(workspace_id=ws.id).delete()  # w tym ew. "new:" propozycje z testu
+    db.query(Subject).filter_by(id=subject.id).delete()
+    db.query(Workspace).filter_by(id=ws.id).delete()
+    db.commit()
+    db.close()
+
+
+def test_process_block_persists_statement_and_fact_from_valid_llm_response(scenario, monkeypatch):
+    db, workspace_id, subject, block, run = scenario
+    fake_response = {
+        "statements": [
+            {
+                "statement_kind": "descriptive_fact",
+                "subject_text": "pomidor",
+                "concept_code": "ph",
+                "number_candidate_index": 0,
+                "value_text": None,
+                "conditions_raw": [],
+                "assertion_mode": "is",
+                "evidence_quote": "Optymalne podłoże ma pH 6,0-6,5.",
+            }
+        ]
+    }
+    monkeypatch.setattr(pipeline_module, "extract_statements", MagicMock(return_value=fake_response))
+
+    pipeline_module.process_block(db, block, run, known_concepts=[], known_dimensions=[], default_subject=subject, workspace_id=workspace_id)
+
+    statement = db.query(SourceStatement).filter_by(evidence_id=db.query(Evidence).filter_by(source_block_id=block.id).first().id).one()
+    assert statement.status == "candidate"
+    assert statement.statement_kind == "descriptive_fact"
+
+    fact = db.query(Fact).filter_by(source_statement_id=statement.id).one()
+    assert fact.status == "candidate"
+    assert fact.original_value_json == {"type": "range", "min": 6.0, "max": 6.5, "unit": "pH"}
+
+
+def test_process_block_with_bad_quote_creates_pending_review_and_task(scenario, monkeypatch):
+    db, workspace_id, subject, block, run = scenario
+    fake_response = {
+        "statements": [
+            {
+                "statement_kind": "descriptive_fact",
+                "subject_text": "pomidor",
+                "concept_code": "ph",
+                "number_candidate_index": 0,
+                "value_text": None,
+                "conditions_raw": [],
+                "assertion_mode": "is",
+                "evidence_quote": "cos czego w tym bloku nie ma",
+            }
+        ]
+    }
+    monkeypatch.setattr(pipeline_module, "extract_statements", MagicMock(return_value=fake_response))
+
+    pipeline_module.process_block(db, block, run, known_concepts=[], known_dimensions=[], default_subject=subject, workspace_id=workspace_id)
+
+    statement = db.query(SourceStatement).filter_by(source_version_id=block.section.source_version_id).one()
+    assert statement.status == "pending_review"
+    assert statement.review_reason is not None
+
+    task = db.query(ReviewTask).filter_by(task_type="extraction_review", target_id=statement.id).one()
+    assert task.status == "open"
+
+
+def test_process_block_proposes_new_concept_as_candidate(scenario, monkeypatch):
+    db, workspace_id, subject, block, run = scenario
+    fake_response = {
+        "statements": [
+            {
+                "statement_kind": "descriptive_fact",
+                "subject_text": "pomidor",
+                "concept_code": "new:cos_nowego",
+                "number_candidate_index": None,
+                "value_text": "opisowa wartosc",
+                "conditions_raw": [],
+                "assertion_mode": "is",
+                "evidence_quote": "Optymalne podłoże ma pH 6,0-6,5.",
+            }
+        ]
+    }
+    monkeypatch.setattr(pipeline_module, "extract_statements", MagicMock(return_value=fake_response))
+
+    pipeline_module.process_block(db, block, run, known_concepts=[], known_dimensions=[], default_subject=subject, workspace_id=workspace_id)
+
+    new_concept = db.query(Concept).filter_by(workspace_id=workspace_id, code="cos_nowego").one()
+    assert new_concept.status == "candidate"  # nie automatycznie globalny wpis slownikowy (§6.2)
+
+
+def test_irrelevant_statement_creates_no_fact(scenario, monkeypatch):
+    db, workspace_id, subject, block, run = scenario
+    fake_response = {
+        "statements": [
+            {
+                "statement_kind": "irrelevant_or_administrative",
+                "subject_text": "pomidor",
+                "concept_code": "ph",
+                "number_candidate_index": 0,
+                "value_text": None,
+                "conditions_raw": [],
+                "assertion_mode": "is",
+                "evidence_quote": "Optymalne podłoże ma pH 6,0-6,5.",
+            }
+        ]
+    }
+    monkeypatch.setattr(pipeline_module, "extract_statements", MagicMock(return_value=fake_response))
+
+    pipeline_module.process_block(db, block, run, known_concepts=[], known_dimensions=[], default_subject=subject, workspace_id=workspace_id)
+
+    statement = db.query(SourceStatement).filter_by(source_version_id=block.section.source_version_id).one()
+    assert db.query(Fact).filter_by(source_statement_id=statement.id).count() == 0
