@@ -41,12 +41,12 @@ def compare_facts(subject_id: int, concept_id: int) -> dict:
         db.add(run)
         db.flush()
 
-        unknown_facts = [f for f in facts if _effective_signature(f) is None]
-        signed_facts = [f for f in facts if _effective_signature(f) is not None]
+        unknown_facts = [f for f in facts if effective_signature(f) is None]
+        signed_facts = [f for f in facts if effective_signature(f) is not None]
 
         groups: dict[str, list[Fact]] = {}
         for f in signed_facts:
-            groups.setdefault(_effective_signature(f), []).append(f)
+            groups.setdefault(effective_signature(f), []).append(f)
 
         counts: dict[str, int] = {}
 
@@ -82,7 +82,11 @@ def compare_facts(subject_id: int, concept_id: int) -> dict:
         db.close()
 
 
-def _effective_signature(fact: Fact) -> str | None:
+def effective_signature(fact: Fact) -> str | None:
+    """Publiczna - reuzywana przez Etap C (app/generation/eligibility.py,
+    audit.py) do tej samej decyzji: "not_stated" jest uniwersalne (sygnatura
+    ""), "complete" ma konkretny warunek, "unknown"/"partial" (None) nie moze
+    byc uzyte - ani do porownania (tutaj), ani do generowania (Etap C)."""
     conditions = fact.conditions_json or {}
     state = conditions.get("context_state")
     if state == "not_stated":
