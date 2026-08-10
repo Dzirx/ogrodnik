@@ -426,3 +426,65 @@ class ConflictMember(Base):
         ForeignKey("conflict_groups.id"), primary_key=True
     )
     fact_id: Mapped[int] = mapped_column(ForeignKey("facts.id"), primary_key=True)
+
+
+# --- Etap C: retrieval, context_bundle trwaly, wersje materialu ---------
+
+
+class ContextBundle(Base):
+    """Trwaly, audytowalny pakiet kontekstu dla LLM (architektura §6.1).
+    W Etapie B budowany efemerycznie (funkcja); w Etapie C zapisywany per
+    znaleziony przez retrieval source_block."""
+
+    __tablename__ = "context_bundles"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_version_id: Mapped[int] = mapped_column(
+        ForeignKey("source_versions.id"), index=True
+    )
+    source_block_id: Mapped[int] = mapped_column(
+        ForeignKey("source_blocks.id"), index=True
+    )
+    section_id: Mapped[int | None] = mapped_column(
+        ForeignKey("document_sections.id"), nullable=True
+    )
+    heading_path_json: Mapped[list] = mapped_column(JSONB, default=list)
+    previous_block_id: Mapped[int | None] = mapped_column(
+        ForeignKey("source_blocks.id"), nullable=True
+    )
+    next_block_id: Mapped[int | None] = mapped_column(
+        ForeignKey("source_blocks.id"), nullable=True
+    )
+    related_visual_asset_ids_json: Mapped[list] = mapped_column(JSONB, default=list)
+    table_context_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    locator_json: Mapped[dict] = mapped_column(JSONB)
+    # context_status: ok (jedyna wartosc w Etapie C - bundle powstaje tylko
+    # dla blokow faktycznie znalezionych przez retrieval)
+    context_status: Mapped[str] = mapped_column(String(32), default="ok")
+    context_hash: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "source_block_id", "context_hash", name="uq_context_bundles_source_block_id_context_hash"
+        ),
+    )
+
+
+class DocumentVersion(Base):
+    """Wynik generowania materialu (architektura §6.1, §9-10). W Etapie C
+    status ograniczony do draft/blocked - pelny cykl needs_review/approved
+    z reczna redakcja to Etap D."""
+
+    __tablename__ = "document_versions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_set_json: Mapped[dict] = mapped_column(JSONB)
+    document_ir_json: Mapped[dict] = mapped_column(JSONB)
+    source_manifest_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    generated_pdf_object_key: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    prompt_version: Mapped[str] = mapped_column(String(32))
+    model_name: Mapped[str] = mapped_column(String(64))
+    # status: draft | blocked
+    status: Mapped[str] = mapped_column(String(32), default="draft")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
