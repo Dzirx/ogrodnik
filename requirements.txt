@@ -16,6 +16,7 @@ boto3==1.35.90
 
 pymupdf==1.25.1
 pydantic-settings==2.7.0
+weasyprint==63.1
 
 pytest==8.3.4
 httpx==0.28.1
