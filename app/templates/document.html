@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<title>{{ title }}</title>
+<style>
+  body { font-family: Georgia, "Times New Roman", serif; font-size: 11pt; line-height: 1.5; color: #1a1a1a; margin: 2.5cm; }
+  h1 { font-size: 20pt; margin-bottom: 0.3em; }
+  h2 { font-size: 14pt; margin-top: 1.6em; border-bottom: 1px solid #ccc; padding-bottom: 0.2em; }
+  p { margin: 0.8em 0; }
+  .no-data { color: #888; font-style: italic; }
+  .sources h2 { margin-top: 2em; }
+  .sources ol { padding-left: 1.4em; }
+  .sources li { margin-bottom: 0.6em; }
+  .source-meta { color: #555; font-size: 9.5pt; }
+  .quote { font-style: italic; }
+</style>
+</head>
+<body>
+<h1>{{ title }}</h1>
+
+{% for section in sections %}
+<h2>{{ section.label }}</h2>
+{% if section.paragraphs %}
+  {% for p in section.paragraphs %}
+  <p>{{ p }}</p>
+  {% endfor %}
+{% else %}
+  <p class="no-data">Brak wystarczajacych zatwierdzonych danych dla tej sekcji.</p>
+{% endif %}
+{% endfor %}
+
+<div class="sources">
+  <h2>Źródła i dowody</h2>
+  <ol>
+    {% for m in manifest %}
+    <li>
+      [Ź{{ m.marker }}] <strong>{{ m.source_title or "nieznane źródło" }}</strong>{% if m.source_author %}, {{ m.source_author }}{% endif %}{% if m.source_publisher %}, {{ m.source_publisher }}{% endif %}
+      {% if m.locator %}— {{ m.locator }}{% endif %}<br>
+      <span class="source-meta quote">„{{ m.quote }}"</span>
+    </li>
+    {% endfor %}
+  </ol>
+</div>
+</body>
+</html>
