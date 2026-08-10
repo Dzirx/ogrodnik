@@ -8,6 +8,7 @@ from app.db.models import (
     Decision,
     Evidence,
     Fact,
+    FactEvidence,
     ReviewTask,
     Source,
     SourceBlock,
@@ -15,7 +16,7 @@ from app.db.models import (
     SourceVersion,
     Workspace,
 )
-from app.extraction.decisions import decide, list_review_tasks
+from app.extraction.decisions import approve_fact, backfill_evidence_status, decide, list_review_tasks
 
 
 @pytest.fixture
@@ -66,6 +67,7 @@ def workspace():
     db.query(ConditionDimension).filter(ConditionDimension.id.in_(dim_ids)).delete(synchronize_session=False)
 
     db.query(ReviewTask).filter(ReviewTask.id.in_(statement_task_ids)).delete(synchronize_session=False)
+    db.query(FactEvidence).filter(FactEvidence.fact_id.in_(fact_ids)).delete(synchronize_session=False)
     db.query(Fact).filter(Fact.id.in_(fact_ids)).delete(synchronize_session=False)
     db.query(SourceStatement).filter(SourceStatement.id.in_(statement_ids)).delete(synchronize_session=False)
     db.query(Evidence).filter(Evidence.id.in_(evidence_ids)).delete(synchronize_session=False)
@@ -128,6 +130,9 @@ def test_approve_extraction_review_cascades_to_fact(workspace):
     assert decision.decision_type == "approve_statement"
     assert decision.decided_by == "tester"
 
+    evidence = db.get(Evidence, statement.evidence_id)
+    assert evidence.evidence_status == "approved"
+
 
 def test_reject_extraction_review_cascades_to_fact(workspace):
     db, workspace_id = workspace
@@ -139,6 +144,40 @@ def test_reject_extraction_review_cascades_to_fact(workspace):
     db.refresh(fact)
     assert statement.status == "rejected"
     assert fact.status == "rejected"
+
+    evidence = db.get(Evidence, statement.evidence_id)
+    assert evidence.evidence_status == "draft"
+
+
+def test_approve_fact_sets_primary_evidence_approved(workspace):
+    db, workspace_id = workspace
+    statement, fact, _task = _make_source_statement_with_fact(db, workspace_id, statement_status="candidate")
+    db.add(FactEvidence(fact_id=fact.id, evidence_id=statement.evidence_id, role="primary"))
+    db.commit()
+
+    approve_fact(fact.id, decided_by="tester")
+
+    db.refresh(fact)
+    assert fact.status == "approved"
+    evidence = db.get(Evidence, statement.evidence_id)
+    assert evidence.evidence_status == "approved"
+
+
+def test_backfill_evidence_status_fixes_already_approved_records(workspace):
+    # backfill_evidence_status() dziala globalnie (jak w produkcyjnym CLI),
+    # nie tylko na danych tego fixture - test sprawdza tylko wlasne dane,
+    # ale przy okazji koryguje tez inne zatwierdzone rekordy w dev DB (co jest
+    # pozadanym, idempotentnym efektem, nie skutkiem ubocznym do unikania).
+    db, workspace_id = workspace
+    statement, fact, _task = _make_source_statement_with_fact(db, workspace_id, statement_status="approved")
+    db.add(FactEvidence(fact_id=fact.id, evidence_id=statement.evidence_id, role="primary"))
+    db.commit()
+
+    updated = backfill_evidence_status()
+
+    assert updated >= 1
+    evidence = db.get(Evidence, statement.evidence_id)
+    assert evidence.evidence_status == "approved"
 
 
 def test_cannot_decide_already_resolved_task(workspace):

@@ -1,6 +1,14 @@
 """Kolejka decyzji (architektura, sekcja 6.4). Decyzja zawsze ma typ, autora
 i uzasadnienie - nie jest faktem ze zrodla. Rozstrzyga review_task i
 aktualizuje cykl statusow z sekcji 6.3 (candidate -> approved | rejected).
+
+Zatwierdzenie statement/fact propaguje evidence_status='approved' na jego
+Evidence (bez tego marker dowodu w Etapie C nigdy nie moglby sie rozwiazac -
+§9.4/kryterium #14). Bezpieczne bez sprawdzania "czy juz approved z innego
+powodu", bo w obecnym pipeline (app/extraction/pipeline.py) kazdy
+SourceStatement ma dokladnie jedno, nigdy niewspoldzielone Evidence -
+zalozenie do zweryfikowania, jesli przyszly etap zacznie dzielic evidence
+miedzy statements/facts.
 """
 
 from datetime import datetime
@@ -10,7 +18,9 @@ from app.db.models import (
     ConditionAlias,
     ConditionValue,
     Decision,
+    Evidence,
     Fact,
+    FactEvidence,
     ReviewTask,
     SourceStatement,
 )
@@ -76,6 +86,11 @@ def _decide_extraction(db, task: ReviewTask, approve: bool, decided_by: str, not
     statement.status = new_status
     for fact in db.query(Fact).filter_by(source_statement_id=statement.id).all():
         fact.status = new_status
+
+    if approve and statement.evidence_id is not None:
+        evidence = db.get(Evidence, statement.evidence_id)
+        if evidence is not None:
+            evidence.evidence_status = "approved"
 
     _resolve_task(db, task)
     db.add(
@@ -169,6 +184,14 @@ def approve_fact(fact_id: int, decided_by: str = "redaktor", note: str | None = 
         if statement is not None and statement.status in ("candidate", "pending_review"):
             statement.status = "approved"
 
+        primary_link = (
+            db.query(FactEvidence).filter_by(fact_id=fact.id, role="primary").one_or_none()
+        )
+        if primary_link is not None:
+            evidence = db.get(Evidence, primary_link.evidence_id)
+            if evidence is not None:
+                evidence.evidence_status = "approved"
+
         db.add(
             Decision(
                 task_id=None,
@@ -180,5 +203,38 @@ def approve_fact(fact_id: int, decided_by: str = "redaktor", note: str | None = 
         )
         db.commit()
         return f"fact {fact.id} -> approved"
+    finally:
+        db.close()
+
+
+def backfill_evidence_status() -> int:
+    """Korekta danych (nie migracja schematu): przed wprowadzeniu propagacji
+    evidence_status w tym module, statements/facts zatwierdzone wczesniej
+    zostaly z Evidence w stanie 'draft'. Uruchomic raz po wdrozeniu tej
+    zmiany. Zwraca liczbe skorygowanych wierszy evidence."""
+    db = SessionLocal()
+    try:
+        evidence_ids: set[int] = set()
+
+        for statement in db.query(SourceStatement).filter_by(status="approved").all():
+            if statement.evidence_id is not None:
+                evidence_ids.add(statement.evidence_id)
+
+        approved_fact_ids = [f.id for f in db.query(Fact).filter_by(status="approved").all()]
+        for link in (
+            db.query(FactEvidence)
+            .filter(FactEvidence.fact_id.in_(approved_fact_ids), FactEvidence.role == "primary")
+            .all()
+        ):
+            evidence_ids.add(link.evidence_id)
+
+        updated = 0
+        for evidence in db.query(Evidence).filter(Evidence.id.in_(evidence_ids)).all():
+            if evidence.evidence_status != "approved":
+                evidence.evidence_status = "approved"
+                updated += 1
+
+        db.commit()
+        return updated
     finally:
         db.close()
