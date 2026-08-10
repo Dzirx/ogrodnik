@@ -12,9 +12,16 @@ from app.ingest.pipeline import build_structure
 from app.worker.queue import ingest_queue
 from app.extraction.compare import compare_facts
 from app.extraction.decisions import approve_fact
+from app.extraction.decisions import backfill_evidence_status
 from app.extraction.decisions import decide as decide_review_task
 from app.extraction.decisions import list_review_tasks
-from app.worker.tasks import extract_facts, ingest_source_version, resolve_conditions, sync_to_qdrant
+from app.worker.tasks import (
+    extract_facts,
+    generate_document,
+    ingest_source_version,
+    resolve_conditions,
+    sync_to_qdrant,
+)
 
 
 def _get_or_create_workspace(db, name: str) -> Workspace:
@@ -179,6 +186,12 @@ def approve_fact_cmd(args: argparse.Namespace) -> int:
     return 0
 
 
+def backfill_evidence_status_cmd(args: argparse.Namespace) -> int:
+    updated = backfill_evidence_status()
+    print(f"backfill-evidence-status: skorygowano {updated} wierszy evidence")
+    return 0
+
+
 def compare_facts_cmd(args: argparse.Namespace) -> int:
     from app.db.models import Concept, Subject
 
@@ -199,6 +212,33 @@ def compare_facts_cmd(args: argparse.Namespace) -> int:
     result = compare_facts(subject_id, concept_id)
     print(result)
     return 0
+
+
+def generate_document_cmd(args: argparse.Namespace) -> int:
+    job = ingest_queue.enqueue(generate_document, args.template, job_timeout=1800)
+    job = _wait_for_job(job)
+    print(f"generate-document zakonczony: job={job.get_status()}")
+    if job.get_status() == "failed":
+        print(job.exc_info, file=sys.stderr)
+        return 1
+    print(f"document_version_id={job.result}")
+    return 0
+
+
+def list_document_versions_cmd(args: argparse.Namespace) -> int:
+    from app.db.models import DocumentVersion
+
+    db = SessionLocal()
+    try:
+        versions = db.query(DocumentVersion).order_by(DocumentVersion.id.desc()).limit(args.limit).all()
+        if not versions:
+            print("Brak wygenerowanych wersji materialu.")
+            return 0
+        for v in versions:
+            print(f"#{v.id} status={v.status} model={v.model_name} prompt={v.prompt_version} created_at={v.created_at}")
+        return 0
+    finally:
+        db.close()
 
 
 def search(args: argparse.Namespace) -> int:
@@ -276,10 +316,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_approve_fact.add_argument("--note", default=None)
     p_approve_fact.set_defaults(func=approve_fact_cmd)
 
+    p_backfill = sub.add_parser(
+        "backfill-evidence-status",
+        help="Ustawia evidence_status='approved' dla evidence powiazanego z juz zatwierdzonymi statements/facts",
+    )
+    p_backfill.set_defaults(func=backfill_evidence_status_cmd)
+
     p_compare = sub.add_parser("compare-facts", help="Porownuje zatwierdzone facts dla subject+concept")
     p_compare.add_argument("--subject", required=True)
     p_compare.add_argument("--concept", required=True)
     p_compare.set_defaults(func=compare_facts_cmd)
+
+    p_generate = sub.add_parser("generate-document", help="Generuje material wedlug szablonu (Etap C)")
+    p_generate.add_argument("--template", default="wysiew_rozsada_pomidora")
+    p_generate.set_defaults(func=generate_document_cmd)
+
+    p_list_docs = sub.add_parser("list-document-versions", help="Lista wygenerowanych wersji materialu")
+    p_list_docs.add_argument("--limit", type=int, default=20)
+    p_list_docs.set_defaults(func=list_document_versions_cmd)
 
     p_search = sub.add_parser("search", help="Testowe zapytanie semantyczne do Qdrant")
     p_search.add_argument("query")
