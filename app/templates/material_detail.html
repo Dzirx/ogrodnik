@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Materiał #{{ version.id }}{% endblock %}
+{% block content %}
+<a href="/materials">← wszystkie materiały</a>
+<h1>Materiał #{{ version.id }} — status: <strong{% if version.status == 'blocked' %} class="needs-review"{% endif %}>{{ version.status }}</strong></h1>
+<p><small>model: {{ version.model_name }}, prompt: {{ version.prompt_version }}, utworzono: {{ version.created_at }}</small></p>
+
+{% if version.status == 'draft' %}
+<p><a href="/materials/{{ version.id }}/pdf">Pobierz PDF</a></p>
+{% endif %}
+
+{% if violations is not none %}
+<h2>Naruszenia audytu (dokument zablokowany)</h2>
+{% if violations %}
+<table border="1" cellpadding="6" cellspacing="0">
+  <tr><th>reguła</th><th>sekcja</th><th>szczegóły</th></tr>
+  {% for v in violations %}
+  <tr>
+    <td>{{ v.rule }}</td>
+    <td>{{ v.section }}{% if v.block_index is defined %} [{{ v.block_index }}]{% endif %}</td>
+    <td><pre>{{ v.detail }}</pre></td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>Brak naruszeń, ale dokument oznaczono jako blocked.</p>
+{% endif %}
+{% endif %}
+
+{% if sections %}
+{% for section in sections %}
+<div class="block {% if section.status == 'no_data' %}block-table_candidate{% endif %}">
+  <h2>{{ section.code }} <small>({{ section.status }})</small></h2>
+  {% for block in section.blocks %}
+  <p>{{ block.text }}</p>
+  <p><small>Dowody:
+    {% for loc in block.locators %}
+      {% if loc.page %}<a href="/versions/{{ loc.page.source_version_id }}/pages/{{ loc.page.page_index }}">strona {{ loc.page.page_index }}</a>{% endif %}
+      „{{ loc.evidence.quote_text }}"
+    {% endfor %}
+  </small></p>
+  {% else %}
+  <p><em>Brak wystarczających zatwierdzonych danych dla tej sekcji.</em></p>
+  {% endfor %}
+</div>
+{% endfor %}
+{% endif %}
+{% endblock %}

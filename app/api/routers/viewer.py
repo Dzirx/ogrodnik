@@ -7,6 +7,7 @@ from app.db.base import get_db
 from app.db.models import (
     Concept,
     DocumentSection,
+    DocumentVersion,
     Evidence,
     Fact,
     FactEvidence,
@@ -19,6 +20,7 @@ from app.db.models import (
     SourceVersion,
     Workspace,
 )
+from app.generation.render import format_value
 from app.ingest.storage import download_bytes
 
 router = APIRouter()
@@ -188,6 +190,63 @@ def concept_facts(request: Request, concept_id: int, db: Session = Depends(get_d
     return templates.TemplateResponse(
         "concept_facts.html", {"request": request, "concept": concept, "fact_rows": fact_rows}
     )
+
+
+@router.get("/materials", response_class=HTMLResponse)
+def materials_list(request: Request, db: Session = Depends(get_db)):
+    versions = db.query(DocumentVersion).order_by(DocumentVersion.id.desc()).limit(100).all()
+    return templates.TemplateResponse("materials.html", {"request": request, "versions": versions})
+
+
+@router.get("/materials/{document_version_id}", response_class=HTMLResponse)
+def material_detail(request: Request, document_version_id: int, db: Session = Depends(get_db)):
+    version = db.get(DocumentVersion, document_version_id)
+    if version is None:
+        raise HTTPException(404, "Wersja materiału nie istnieje")
+
+    violations = None
+    sections = None
+    if version.status == "blocked":
+        violations = version.document_ir_json.get("violations", [])
+    else:
+        sections = [_render_section_for_view(db, s) for s in version.document_ir_json.get("sections", [])]
+
+    return templates.TemplateResponse(
+        "material_detail.html",
+        {"request": request, "version": version, "sections": sections, "violations": violations},
+    )
+
+
+@router.get("/materials/{document_version_id}/pdf")
+def material_pdf(document_version_id: int, db: Session = Depends(get_db)):
+    version = db.get(DocumentVersion, document_version_id)
+    if version is None or not version.generated_pdf_object_key:
+        raise HTTPException(404, "PDF dla tej wersji nie istnieje")
+    data = download_bytes(version.generated_pdf_object_key)
+    return Response(content=data, media_type="application/pdf")
+
+
+def _render_section_for_view(db: Session, section: dict) -> dict:
+    blocks = []
+    for block in section.get("blocks", []):
+        evidence_ids = [int(ref[len("e_") :]) for ref in block.get("evidence_refs", [])]
+        evidences = db.query(Evidence).filter(Evidence.id.in_(evidence_ids)).all()
+        locators = []
+        for ev in evidences:
+            block_row = db.get(SourceBlock, ev.source_block_id)
+            page = db.get(SourcePage, block_row.page_id) if block_row and block_row.page_id else None
+            locators.append({"evidence": ev, "page": page})
+
+        text = block.get("text_template", "")
+        for fact_ref in block.get("fact_refs", []):
+            fact = db.get(Fact, int(fact_ref[len("f_") :]))
+            if fact is not None:
+                text = text.replace(
+                    "{{FACT:" + fact_ref + "}}", format_value(fact.original_value_json, fact.original_value_text)
+                )
+        blocks.append({"text": text, "locators": locators})
+
+    return {"code": section["code"], "status": section["status"], "blocks": blocks}
 
 
 def _build_section_tree(sections: list[DocumentSection]) -> list[dict]:

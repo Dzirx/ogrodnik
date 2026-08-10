@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Materiały{% endblock %}
+{% block content %}
+<h1>Wygenerowane materiały</h1>
+{% if versions %}
+<table border="1" cellpadding="6" cellspacing="0">
+  <tr><th>#</th><th>status</th><th>model</th><th>utworzono</th><th></th></tr>
+  {% for v in versions %}
+  <tr>
+    <td><a href="/materials/{{ v.id }}">{{ v.id }}</a></td>
+    <td>
+      <strong{% if v.status == 'blocked' %} class="needs-review"{% endif %}>{{ v.status }}</strong>
+    </td>
+    <td>{{ v.model_name }} ({{ v.prompt_version }})</td>
+    <td>{{ v.created_at }}</td>
+    <td>{% if v.status == 'draft' %}<a href="/materials/{{ v.id }}/pdf">PDF</a>{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>Brak wygenerowanych materiałów. Uruchom <code>python -m app.cli generate-document</code>.</p>
+{% endif %}
+{% endblock %}
