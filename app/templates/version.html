@@ -21,6 +21,20 @@
   — {{ source.kind }} / {{ source.source_role }} — wersja {{ version.id }} ({{ version.extraction_status }})
 </p>
 
+<h2>Akcje</h2>
+<p>
+{% for action, label in [
+  ("rebuild-structure", "Odbuduj strukturę"),
+  ("sync-qdrant", "Synchronizuj z Qdrant"),
+  ("extract-facts", "Ekstrahuj fakty"),
+  ("resolve-conditions", "Zmapuj warunki ponownie"),
+] %}
+  <form method="post" action="/versions/{{ version.id }}/actions/{{ action }}" style="display:inline">
+    <button type="submit">{{ label }}</button>
+  </form>
+{% endfor %}
+</p>
+
 <h2>Struktura</h2>
 {{ render_tree(tree) }}
 

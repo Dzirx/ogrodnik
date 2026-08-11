@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Nowe źródło{% endblock %}
+{% block content %}
+<a href="/">← wszystkie źródła</a>
+<h1>Dodaj nowe źródło</h1>
+<form method="post" action="/sources" enctype="multipart/form-data">
+  <table border="1" cellpadding="6" cellspacing="0">
+    <tr><td>Plik (PDF/SRT)</td><td><input type="file" name="file" required></td></tr>
+    <tr><td>Tytuł</td><td><input type="text" name="title" required></td></tr>
+    <tr><td>Typ pliku</td><td>
+      <select name="kind">
+        <option value="pdf_book">książka (PDF)</option>
+        <option value="pdf_presentation">prezentacja (PDF)</option>
+        <option value="transcript">transkrypcja</option>
+      </select>
+    </td></tr>
+    <tr><td>Rola źródła</td><td>
+      <select name="source_role">
+        <option value="poradnik">poradnik</option>
+        <option value="doradcze">opracowanie doradcze</option>
+        <option value="program_ochrony">program ochrony</option>
+        <option value="praktyka_prowadzacego">praktyka prowadzącego</option>
+      </select>
+    </td></tr>
+    <tr><td>Autor</td><td><input type="text" name="author"></td></tr>
+    <tr><td>Wydawca</td><td><input type="text" name="publisher"></td></tr>
+    <tr><td>Workspace</td><td><input type="text" name="workspace" value="pomidor"></td></tr>
+  </table>
+  <p><button type="submit">Dodaj i przetwórz</button></p>
+</form>
+{% endblock %}

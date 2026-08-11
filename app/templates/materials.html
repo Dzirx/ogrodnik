@@ -2,6 +2,9 @@
 {% block title %}Materiały{% endblock %}
 {% block content %}
 <h1>Wygenerowane materiały</h1>
+<form method="post" action="/materials/generate">
+  <button type="submit">Wygeneruj nowy materiał</button>
+</form>
 {% if versions %}
 <table border="1" cellpadding="6" cellspacing="0">
   <tr><th>#</th><th>status</th><th>model</th><th>utworzono</th><th></th></tr>
@@ -18,6 +21,6 @@
   {% endfor %}
 </table>
 {% else %}
-<p>Brak wygenerowanych materiałów. Uruchom <code>python -m app.cli generate-document</code>.</p>
+<p>Brak wygenerowanych materiałów. Kliknij „Wygeneruj nowy materiał” powyżej.</p>
 {% endif %}
 {% endblock %}

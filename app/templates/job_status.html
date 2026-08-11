@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Status zadania{% endblock %}
+{% block content %}
+{% if not done %}
+<meta http-equiv="refresh" content="3">
+{% endif %}
+<h1>Status zadania</h1>
+<p>Zadanie <code>{{ job_id }}</code>: <strong>{{ status }}</strong></p>
+
+{% if status in ("queued", "started", "deferred", "scheduled") %}
+<p>Trwa przetwarzanie w tle, strona odświeży się automatycznie...</p>
+{% elif status == "finished" %}
+<p>Zakończone. <a href="{{ next }}">Zobacz wynik</a></p>
+{% elif status == "failed" %}
+<p><strong class="needs-review">Zadanie nie powiodło się.</strong></p>
+{% if error %}<pre>{{ error }}</pre>{% endif %}
+<p><a href="{{ next }}">Wróć</a></p>
+{% else %}
+<p>Nieznany status: {{ status }}</p>
+{% endif %}
+{% endblock %}

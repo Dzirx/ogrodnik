@@ -143,6 +143,7 @@ def review_tasks_list(
     request: Request,
     task_type: str | None = None,
     status: str = "open",
+    error: str | None = None,
     db: Session = Depends(get_db),
 ):
     query = db.query(ReviewTask).filter_by(status=status)
@@ -151,7 +152,7 @@ def review_tasks_list(
     tasks = query.order_by(ReviewTask.id).limit(200).all()
     return templates.TemplateResponse(
         "review_tasks.html",
-        {"request": request, "tasks": tasks, "task_type": task_type, "status": status},
+        {"request": request, "tasks": tasks, "task_type": task_type, "status": status, "error": error},
     )
 
 

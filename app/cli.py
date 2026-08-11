@@ -39,7 +39,7 @@ def _wait_for_job(job: Job, poll_interval: float = 1.0) -> Job:
     return job
 
 
-def register_and_ingest(
+def register_source_version(
     path: str,
     kind: str,
     source_role: str,
@@ -47,10 +47,12 @@ def register_and_ingest(
     workspace: str = "pomidor",
     author: str | None = None,
     publisher: str | None = None,
-) -> bool:
-    """Rejestruje source+source_version, wysyla do kolejki 'ingest' i czeka
-    na wynik. Uzywane przez CLI ingest-file oraz scripts/seed_sources.py.
-    Zwraca True, jesli ingest zakonczyl sie statusem 'done'."""
+) -> SourceVersion:
+    """Rejestruje source+source_version i wysyla plik do MinIO, bez
+    enqueue/wait na ingest. Uzywane przez register_and_ingest (CLI, ktore
+    dokleja enqueue+wait) oraz przez GUI (app/api/routers/editor.py), gdzie
+    czekanie synchroniczne na jobie do 1800s w request-response HTTP nie
+    wchodzi w gre - GUI enqueue'uje samo i przekierowuje na strone statusu."""
     db = SessionLocal()
     try:
         ws = _get_or_create_workspace(db, workspace)
@@ -79,16 +81,44 @@ def register_and_ingest(
         version = SourceVersion(source_id=source.id, sha256=sha256, object_key=object_key)
         db.add(version)
         db.commit()
-
-        print(
-            f"Zarejestrowano source_id={source.id} source_version_id={version.id}; "
-            f"wysylam do kolejki 'ingest'..."
-        )
-
-        job = ingest_queue.enqueue(ingest_source_version, version.id, job_timeout=1800)
-        job = _wait_for_job(job)
-
         db.refresh(version)
+        return version
+    finally:
+        db.close()
+
+
+def register_and_ingest(
+    path: str,
+    kind: str,
+    source_role: str,
+    title: str,
+    workspace: str = "pomidor",
+    author: str | None = None,
+    publisher: str | None = None,
+) -> bool:
+    """Rejestruje source+source_version, wysyla do kolejki 'ingest' i czeka
+    na wynik. Uzywane przez CLI ingest-file oraz scripts/seed_sources.py.
+    Zwraca True, jesli ingest zakonczyl sie statusem 'done'."""
+    version = register_source_version(
+        path=path,
+        kind=kind,
+        source_role=source_role,
+        title=title,
+        workspace=workspace,
+        author=author,
+        publisher=publisher,
+    )
+    print(
+        f"Zarejestrowano source_id={version.source_id} source_version_id={version.id}; "
+        f"wysylam do kolejki 'ingest'..."
+    )
+
+    job = ingest_queue.enqueue(ingest_source_version, version.id, job_timeout=1800)
+    job = _wait_for_job(job)
+
+    db = SessionLocal()
+    try:
+        version = db.get(SourceVersion, version.id)
         print(f"Status ingestu: {version.extraction_status} (job={job.get_status()})")
         if job.get_status() == "failed":
             print(job.exc_info, file=sys.stderr)

@@ -2,9 +2,10 @@
 {% block title %}Kolejka weryfikacji{% endblock %}
 {% block content %}
 <h1>Kolejka weryfikacji</h1>
+{% if error %}<p class="needs-review">Błąd: {{ error }}</p>{% endif %}
 <p>
   Status: <strong>{{ status }}</strong>{% if task_type %}, typ: <strong>{{ task_type }}</strong>{% endif %}
-  — {{ tasks|length }} zadań (limit 200). Akcje (approve/reject) tylko przez CLI: <code>python -m app.cli decide &lt;id&gt; approve|reject</code>.
+  — {{ tasks|length }} zadań (limit 200).
 </p>
 <p>
   Filtruj typ:
@@ -15,13 +16,77 @@
 </p>
 {% if tasks %}
 <table border="1" cellpadding="6" cellspacing="0">
-  <tr><th>#</th><th>typ</th><th>cel</th><th>pytanie</th></tr>
+  <tr><th>#</th><th>typ</th><th>cel</th><th>pytanie</th><th>akcja</th></tr>
   {% for t in tasks %}
   <tr>
     <td>{{ t.id }}</td>
     <td>{{ t.task_type }}</td>
     <td>{{ t.target_type }}={{ t.target_id }}</td>
     <td><pre>{{ t.question_json }}</pre></td>
+    <td>
+      {% if status != "open" %}
+        —
+      {% elif t.task_type == "extraction_review" %}
+        <form method="post" action="/review-tasks/{{ t.id }}/decide" style="display:inline">
+          <input type="hidden" name="action" value="approve">
+          <input type="hidden" name="status" value="{{ status }}">
+          <input type="hidden" name="task_type" value="{{ task_type or '' }}">
+          <button type="submit">Zatwierdź</button>
+        </form>
+        <form method="post" action="/review-tasks/{{ t.id }}/decide" style="display:inline">
+          <input type="hidden" name="action" value="reject">
+          <input type="hidden" name="status" value="{{ status }}">
+          <input type="hidden" name="task_type" value="{{ task_type or '' }}">
+          <button type="submit">Odrzuć</button>
+        </form>
+      {% elif t.task_type == "condition_review" %}
+        <form method="post" action="/review-tasks/{{ t.id }}/decide" style="display:inline">
+          <input type="hidden" name="action" value="approve">
+          <input type="hidden" name="status" value="{{ status }}">
+          <input type="hidden" name="task_type" value="{{ task_type or '' }}">
+          <input type="text" name="merge_into" placeholder="kod do scalenia (opcjonalnie)" size="16">
+          <button type="submit">Zatwierdź / scal</button>
+        </form>
+        <form method="post" action="/review-tasks/{{ t.id }}/decide" style="display:inline">
+          <input type="hidden" name="action" value="reject">
+          <input type="hidden" name="status" value="{{ status }}">
+          <input type="hidden" name="task_type" value="{{ task_type or '' }}">
+          <button type="submit">Odrzuć</button>
+        </form>
+      {% elif t.task_type == "conflict_review" %}
+        <form method="post" action="/review-tasks/{{ t.id }}/decide" style="display:inline">
+          <input type="hidden" name="action" value="reject">
+          <input type="hidden" name="status" value="{{ status }}">
+          <input type="hidden" name="task_type" value="{{ task_type or '' }}">
+          <button type="submit">Odrzuć zgłoszenie</button>
+        </form>
+        {% if t.question_json.classification != "unknown_context" %}
+        <br>
+        <form method="post" action="/review-tasks/{{ t.id }}/decide" style="display:inline">
+          <input type="hidden" name="action" value="approve">
+          <input type="hidden" name="status" value="{{ status }}">
+          <input type="hidden" name="task_type" value="{{ task_type or '' }}">
+          <select name="keep_fact_id">
+            {% for fid in t.question_json.fact_ids %}<option value="{{ fid }}">zatwierdź fakt #{{ fid }}, resztę odrzuć</option>{% endfor %}
+          </select>
+          <button type="submit">OK</button>
+        </form>
+        <br>
+        <form method="post" action="/review-tasks/{{ t.id }}/decide" style="display:inline">
+          <input type="hidden" name="action" value="approve">
+          <input type="hidden" name="status" value="{{ status }}">
+          <input type="hidden" name="task_type" value="{{ task_type or '' }}">
+          <input type="text" name="disjoint_pair_a" placeholder="dim=wartość_a" size="16">
+          <input type="text" name="disjoint_pair_b" placeholder="dim=wartość_b" size="16">
+          <button type="submit">Oznacz jako warunki rozłączne</button>
+        </form>
+        {% else %}
+        <p><small>Naprawa to osobny <code>condition_review</code> (mapowanie frazy warunku), nie decyzja o konflikcie.</small></p>
+        {% endif %}
+      {% else %}
+        <em>brak obsługi w GUI dla {{ t.task_type }}</em>
+      {% endif %}
+    </td>
   </tr>
   {% endfor %}
 </table>

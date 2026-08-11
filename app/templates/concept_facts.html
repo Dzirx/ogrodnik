@@ -10,6 +10,11 @@
       <strong>{{ row.fact.original_value_json }}</strong>
       — status: <strong>{{ row.fact.status }}</strong>
       {% if row.fact.review_reason %}<span class="needs-review">{{ row.fact.review_reason }}</span>{% endif %}
+      {% if row.fact.status in ("candidate", "pending_review") %}
+      <form method="post" action="/facts/{{ row.fact.id }}/approve" style="display:inline">
+        <button type="submit">Zatwierdź</button>
+      </form>
+      {% endif %}
     </p>
     <p><small>warunek: {{ row.fact.conditions_json }}</small></p>
     {% if row.statement %}<p>{{ row.statement.text }}</p>{% endif %}
