@@ -213,7 +213,7 @@ def review_tasks_list(
         }
 
     described = [_describe_task(db, t, condition_context_by_code, decisions_by_task_id) for t in tasks]
-    return templates.TemplateResponse(
+    response = templates.TemplateResponse(
         "review_tasks.html",
         {
             "request": request,
@@ -224,6 +224,10 @@ def review_tasks_list(
             "type_labels": TASK_TYPE_LABELS,
         },
     )
+    # Kolejka zmienia sie po kazdej decyzji - przegladarka nie moze pokazac
+    # zapamietanej (cache) wersji przy przelaczaniu miedzy zakladkami.
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 def _condition_summary(conditions_json: dict | None) -> str:

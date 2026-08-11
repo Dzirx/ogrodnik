@@ -4,20 +4,25 @@
 <h1>Kolejka weryfikacji</h1>
 <p>Tutaj czekają rzeczy, które komputer sam wyciągnął z Twoich książek, ale nie jest ich pewny — sprawdź i zdecyduj.</p>
 {% if error %}<p class="needs-review">Błąd: {{ error }}</p>{% endif %}
-<p>
-  Pokazuję: <strong>{{ tasks|length }}</strong> {% if status == "open" %}rzeczy do sprawdzenia{% else %}już rozstrzygniętych{% endif %}
-  {% if task_type %}(typ: {{ type_labels.get(task_type, task_type) }}){% endif %}.
-</p>
-<p>
-  Pokaż tylko:
-  <a href="/review-tasks?status={{ status }}">wszystkie</a>
+
+<nav class="tabs">
+  <a href="/review-tasks?status={{ status }}" class="{% if not task_type %}tab-active{% endif %}">Wszystkie</a>
   {% for tt, label in type_labels.items() %}
-    | <a href="/review-tasks?status={{ status }}&task_type={{ tt }}">{{ label }}</a>
+  <a href="/review-tasks?status={{ status }}&task_type={{ tt }}" class="{% if task_type == tt %}tab-active{% endif %}">{{ label }}</a>
   {% endfor %}
+</nav>
+
+<div class="tab-panel">
+<p>
+  <strong>Teraz widzisz:</strong>
+  {% if task_type %}{{ type_labels.get(task_type, task_type) }}{% else %}wszystkie typy{% endif %},
+  {% if status == "open" %}rzeczy do sprawdzenia{% else %}już rozstrzygnięte{% endif %}
+  ({{ tasks|length }})
+  —
   {% if status == "open" %}
-    | <a href="/review-tasks?status=resolved">pokaż już rozstrzygnięte</a>
+    <a href="/review-tasks?status=resolved{% if task_type %}&task_type={{ task_type }}{% endif %}">pokaż już rozstrzygnięte</a>
   {% else %}
-    | <a href="/review-tasks?status=open">pokaż do sprawdzenia</a>
+    <a href="/review-tasks?status=open{% if task_type %}&task_type={{ task_type }}{% endif %}">pokaż do sprawdzenia</a>
   {% endif %}
 </p>
 
@@ -142,4 +147,5 @@
 {% else %}
 <p>Brak rzeczy spełniających kryteria.</p>
 {% endif %}
+</div>
 {% endblock %}

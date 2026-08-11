@@ -16,6 +16,12 @@
     .cols { display: flex; gap: 2rem; }
     .cols > div { flex: 1; min-width: 0; }
     pre { white-space: pre-wrap; }
+    nav.tabs { display: flex; gap: 0.25rem; border-bottom: 2px solid #ccc; margin: 1rem 0 0 0; padding: 0; }
+    nav.tabs a { margin-right: 0; padding: 0.5rem 1rem; text-decoration: none; color: #444;
+      border: 1px solid #ccc; border-bottom: none; border-radius: 4px 4px 0 0; background: #eee; }
+    nav.tabs a.tab-active { background: #fff; font-weight: bold; color: #000;
+      border-bottom: 2px solid #fff; margin-bottom: -2px; }
+    .tab-panel { border: 1px solid #ccc; border-top: none; padding: 1rem; margin-bottom: 1rem; }
   </style>
 </head>
 <body>
