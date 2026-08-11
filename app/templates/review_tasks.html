@@ -1,5 +1,15 @@
 {% extends "base.html" %}
 {% block title %}Kolejka weryfikacji{% endblock %}
+{% macro page_href(p) %}/review-tasks?status={{ status }}{% if task_type %}&task_type={{ task_type }}{% endif %}&page={{ p }}{% endmacro %}
+{% macro pagination() %}
+{% if total_pages > 1 %}
+<p class="pagination">
+  {% if page > 1 %}<a href="{{ page_href(page - 1) }}">« poprzednia</a>{% else %}<span>« poprzednia</span>{% endif %}
+  &nbsp;strona {{ page }} z {{ total_pages }}&nbsp;
+  {% if page < total_pages %}<a href="{{ page_href(page + 1) }}">następna »</a>{% else %}<span>następna »</span>{% endif %}
+</p>
+{% endif %}
+{% endmacro %}
 {% block content %}
 <h1>Kolejka weryfikacji</h1>
 <p>Tutaj czekają rzeczy, które komputer sam wyciągnął z Twoich książek, ale nie jest ich pewny — sprawdź i zdecyduj.</p>
@@ -17,7 +27,7 @@
   <strong>Teraz widzisz:</strong>
   {% if task_type %}{{ type_labels.get(task_type, task_type) }}{% else %}wszystkie typy{% endif %},
   {% if status == "open" %}rzeczy do sprawdzenia{% else %}już rozstrzygnięte{% endif %}
-  ({{ tasks|length }})
+  ({{ total_count }}{% if total_pages > 1 %}, strona {{ page }} z {{ total_pages }}{% endif %})
   —
   {% if status == "open" %}
     <a href="/review-tasks?status=resolved{% if task_type %}&task_type={{ task_type }}{% endif %}">pokaż już rozstrzygnięte</a>
@@ -25,6 +35,8 @@
     <a href="/review-tasks?status=open{% if task_type %}&task_type={{ task_type }}{% endif %}">pokaż do sprawdzenia</a>
   {% endif %}
 </p>
+
+{{ pagination() }}
 
 {% if tasks %}
 {% for t in tasks %}
@@ -147,5 +159,7 @@
 {% else %}
 <p>Brak rzeczy spełniających kryteria.</p>
 {% endif %}
+
+{{ pagination() }}
 </div>
 {% endblock %}

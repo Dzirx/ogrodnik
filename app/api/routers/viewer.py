@@ -155,12 +155,16 @@ def page_image(page_id: int, db: Session = Depends(get_db)):
     return Response(content=data, media_type="image/png")
 
 
+REVIEW_TASKS_PAGE_SIZE = 20
+
+
 @router.get("/review-tasks", response_class=HTMLResponse)
 def review_tasks_list(
     request: Request,
     task_type: str | None = None,
     status: str = "open",
     error: str | None = None,
+    page: int = 1,
     db: Session = Depends(get_db),
 ):
     # structure_review wykluczone bezwarunkowo, nawet przy jawnym
@@ -171,7 +175,16 @@ def review_tasks_list(
     )
     if task_type:
         query = query.filter_by(task_type=task_type)
-    tasks = query.order_by(ReviewTask.id).limit(200).all()
+
+    total_count = query.count()
+    total_pages = max(1, -(-total_count // REVIEW_TASKS_PAGE_SIZE))  # ceil division
+    page = max(1, min(page, total_pages))
+    tasks = (
+        query.order_by(ReviewTask.id)
+        .offset((page - 1) * REVIEW_TASKS_PAGE_SIZE)
+        .limit(REVIEW_TASKS_PAGE_SIZE)
+        .all()
+    )
 
     # Warunki nie zapisuja skad sie wziely (app/extraction/conditions.py
     # nigdy nie zapisuje statement/evidence przy tworzeniu ReviewTask) -
@@ -222,6 +235,9 @@ def review_tasks_list(
             "status": status,
             "error": error,
             "type_labels": TASK_TYPE_LABELS,
+            "page": page,
+            "total_pages": total_pages,
+            "total_count": total_count,
         },
     )
     # Kolejka zmienia sie po kazdej decyzji - przegladarka nie moze pokazac
