@@ -1,6 +1,8 @@
 from fastapi.testclient import TestClient
 
 from app.api.main import app
+from app.db.base import SessionLocal
+from app.db.models import ReviewTask
 
 client = TestClient(app)
 
@@ -15,6 +17,37 @@ def test_review_tasks_page_filters_by_type():
     response = client.get("/review-tasks", params={"task_type": "condition_review"})
     assert response.status_code == 200
     assert "condition_review" in response.text
+
+
+def test_review_tasks_page_excludes_structure_review():
+    # structure_review nigdy nie ma zadnej akcji do wykonania w GUI (decide()
+    # go nie obsluguje) - review_tasks_list go wyklucza bezwarunkowo, nawet
+    # przy jawnym filtrze w URL. Bez tego testu zaden istniejacy test nie
+    # wykrylby przypadkowego przywrocenia tego typu do widoku.
+    db = SessionLocal()
+    task = ReviewTask(
+        task_type="structure_review",
+        target_type="document_section",
+        target_id=999999999,
+        question_json={"title": "PYTEST_STRUCTURE_REVIEW_MARKER_XYZ", "reason": "test", "confidence": 0.1},
+    )
+    db.add(task)
+    db.commit()
+    task_id = task.id
+
+    try:
+        response_all = client.get("/review-tasks")
+        assert response_all.status_code == 200
+        assert "PYTEST_STRUCTURE_REVIEW_MARKER_XYZ" not in response_all.text
+        assert "Struktura dokumentu" not in response_all.text
+
+        response_filtered = client.get("/review-tasks", params={"task_type": "structure_review"})
+        assert response_filtered.status_code == 200
+        assert "PYTEST_STRUCTURE_REVIEW_MARKER_XYZ" not in response_filtered.text
+    finally:
+        db.query(ReviewTask).filter_by(id=task_id).delete()
+        db.commit()
+        db.close()
 
 
 def test_concepts_page_lists_seeded_concepts():

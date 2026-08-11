@@ -35,8 +35,23 @@
   <p><small>{{ t.note }}</small></p>
   {% endif %}
 
+  {% if t.paragraph %}
+  <p><small>
+    {% if t.task_type == "condition_review" %}
+      Przykład zdania, gdzie ta fraza się pojawiła{% if t.occurrence_count == 1 %} (występuje tylko tutaj){% elif t.occurrence_count %} (występuje w {{ t.occurrence_count }} miejscach){% endif %}:
+    {% else %}
+      Kontekst — cały fragment tekstu, z którego to wyciągnięto:
+    {% endif %}
+  </small></p>
+  <blockquote>{{ t.paragraph }}</blockquote>
+  {% elif t.task_type == "condition_review" %}
+  <p><small><em>Nie znaleziono przykładu tej frazy w tekście.</em></small></p>
+  {% endif %}
+
   {% if t.book_title %}
-  <p><small>Źródło: {{ t.book_title }}{% if t.locator %}, {{ t.locator }}{% endif %}</small></p>
+  <p><small>Źródło: {{ t.book_title }}{% if t.locator %},
+    {% if t.page_url %}<a href="{{ t.page_url }}">{{ t.locator }}</a>{% else %}{{ t.locator }}{% endif %}
+  {% endif %}</small></p>
   {% endif %}
 
   {% if t.reason %}
@@ -47,7 +62,11 @@
   <table border="1" cellpadding="6" cellspacing="0">
     <tr><th>Wartość</th><th>Warunek</th><th>Źródło</th></tr>
     {% for f in t.facts %}
-    <tr><td>{{ f.value_str }}</td><td>{{ f.condition_str }}</td><td>{{ f.source_label }}</td></tr>
+    <tr>
+      <td>{{ f.value_str }}</td>
+      <td>{{ f.condition_str }}</td>
+      <td>{% if f.page_url %}<a href="{{ f.page_url }}">{{ f.source_label }}</a>{% else %}{{ f.source_label }}{% endif %}</td>
+    </tr>
     {% endfor %}
   </table>
   {% endif %}
@@ -55,8 +74,6 @@
   <p>
   {% if status != "open" %}
     <small>(już rozstrzygnięte)</small>
-  {% elif t.task_type == "structure_review" %}
-    <em>Ten typ nie ma jeszcze przycisku decyzji — daj mi znać, jeśli chcesz, żebym go dobudował.</em>
   {% elif t.task_type == "extraction_review" %}
     <form method="post" action="/review-tasks/{{ t.id }}/decide" style="display:inline">
       <input type="hidden" name="action" value="approve">

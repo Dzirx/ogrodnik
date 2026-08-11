@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 from fastapi.templating import Jinja2Templates
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.db.base import get_db
@@ -26,8 +27,12 @@ from app.db.models import (
 from app.generation.render import _evidence_source_info, format_value
 from app.ingest.storage import download_bytes
 
+# structure_review nie ma tu wpisu - "czy to jest tytul rozdzialu" nigdy nie
+# ma zadnej akcji do wykonania w GUI (decide() go nie obsluguje, poprawa
+# naglowka nie wplywa na zaden fakt), wiec /review-tasks go w ogole nie
+# pokazuje (patrz review_tasks_list). CLI (list-review-tasks --type
+# structure_review) nadal dziala dla kogos technicznego.
 TASK_TYPE_LABELS = {
-    "structure_review": "Struktura dokumentu",
     "extraction_review": "Wyciągnięty fakt",
     "condition_review": "Nowy warunek",
     "conflict_review": "Konflikt wartości",
@@ -156,11 +161,45 @@ def review_tasks_list(
     error: str | None = None,
     db: Session = Depends(get_db),
 ):
-    query = db.query(ReviewTask).filter_by(status=status)
+    # structure_review wykluczone bezwarunkowo, nawet przy jawnym
+    # ?task_type=structure_review w URL - nie ma sensu "slepy" filtr, ktory
+    # i tak zwrociłby karty bez zadnej akcji (patrz TASK_TYPE_LABELS).
+    query = db.query(ReviewTask).filter(
+        ReviewTask.status == status, ReviewTask.task_type != "structure_review"
+    )
     if task_type:
         query = query.filter_by(task_type=task_type)
     tasks = query.order_by(ReviewTask.id).limit(200).all()
-    described = [_describe_task(db, t) for t in tasks]
+
+    # Warunki nie zapisuja skad sie wziely (app/extraction/conditions.py
+    # nigdy nie zapisuje statement/evidence przy tworzeniu ReviewTask) -
+    # odzyskujemy przyklad + licznik JEDNYM zapytaniem grupujacym dla calej
+    # strony na raz, nie per-zadanie (per-zadanie = do 400 pelnych skanow
+    # source_statements przy 200 zadaniach na stronie, bo nie ma indeksu na
+    # conditions_json).
+    condition_task_ids = [t.target_id for t in tasks if t.task_type == "condition_review"]
+    condition_codes = (
+        [v.code for v in db.query(ConditionValue).filter(ConditionValue.id.in_(condition_task_ids)).all()]
+        if condition_task_ids
+        else []
+    )
+    condition_context_by_code: dict[str, dict] = {}
+    if condition_codes:
+        rows = db.execute(
+            text(
+                """
+                SELECT elem->>'value' AS code, min(s.id) AS example_id, count(*) AS cnt
+                FROM source_statements s,
+                     jsonb_array_elements(coalesce(s.conditions_json->'items', '[]'::jsonb)) elem
+                WHERE elem->>'value' = ANY(:codes)
+                GROUP BY elem->>'value'
+                """
+            ),
+            {"codes": condition_codes},
+        ).all()
+        condition_context_by_code = {r.code: {"example_id": r.example_id, "count": r.cnt} for r in rows}
+
+    described = [_describe_task(db, t, condition_context_by_code) for t in tasks]
     return templates.TemplateResponse(
         "review_tasks.html",
         {
@@ -186,68 +225,85 @@ def _condition_summary(conditions_json: dict | None) -> str:
     return "warunek niejasny: „" + ", ".join(raw_texts) + "”" if raw_texts else "warunek niejasny"
 
 
+def _evidence_context(db: Session, evidence: Evidence) -> dict:
+    """Caly akapit (nie tylko wyrwany cytat) + klikalny link do strony
+    zrodlowej - bez tego redaktor nie ma jak ocenic wyrwanego fragmentu
+    (patrz rozmowa z uzytkownikiem). page_url uzywa ISTNIEJACEJ trasy
+    page_detail (ponizej) - zaden nowy routing. Dla transkrypcji (block bez
+    page_id) page_url zostaje None - nie ma dzis trasy per-segment do
+    podlinkowania, lokalizator zostaje samym tekstem (zakres czasu)."""
+    block = db.get(SourceBlock, evidence.source_block_id)
+    info = _evidence_source_info(db, evidence)
+    page_url = None
+    if block is not None and block.page_id:
+        page = db.get(SourcePage, block.page_id)
+        if page is not None:
+            page_url = f"/versions/{page.source_version_id}/pages/{page.page_index}"
+    return {
+        "source_title": info.get("source_title"),
+        "locator": info.get("locator"),
+        "page_url": page_url,
+        "paragraph": block.text if block is not None else None,
+        "quote": evidence.quote_text,
+    }
+
+
 def _fact_display(db: Session, fact: Fact) -> dict:
-    concept = db.get(Concept, fact.concept_id) if fact.concept_id else None
     primary_link = db.query(FactEvidence).filter_by(fact_id=fact.id, role="primary").one_or_none()
     source_label = "nieznane źródło"
+    page_url = None
     if primary_link:
         evidence = db.get(Evidence, primary_link.evidence_id)
         if evidence:
-            info = _evidence_source_info(db, evidence)
-            parts = [p for p in [info.get("source_title"), info.get("locator")] if p]
+            ctx = _evidence_context(db, evidence)
+            parts = [p for p in [ctx.get("source_title"), ctx.get("locator")] if p]
             source_label = ", ".join(parts) if parts else source_label
+            page_url = ctx.get("page_url")
     return {
         "id": fact.id,
         "value_str": format_value(fact.original_value_json, fact.original_value_text),
         "condition_str": _condition_summary(fact.conditions_json),
         "source_label": source_label,
+        "page_url": page_url,
     }
 
 
-def _describe_task(db: Session, task: ReviewTask) -> dict:
+def _describe_task(db: Session, task: ReviewTask, condition_context_by_code: dict[str, dict]) -> dict:
     """Zamienia surowy ReviewTask (kody, question_json) na zdania po polsku,
     zrozumiale dla redaktora bez wiedzy technicznej - patrz rozmowa z
     uzytkownikiem: interfejs sam musi byc zrozumialy, nie tylko wytlumaczony
-    na czacie."""
+    na czacie. structure_review nie ma tu gałęzi - review_tasks_list go
+    wyklucza z zapytania, wiec nigdy tu nie trafia."""
     base = {
         "id": task.id,
         "task_type": task.task_type,
         "type_label": TASK_TYPE_LABELS.get(task.task_type, task.task_type),
         "headline": None,
         "detail": None,
+        "paragraph": None,
         "book_title": None,
         "locator": None,
+        "page_url": None,
         "reason": None,
         "facts": [],
         "classification": None,
         "note": None,
+        "occurrence_count": None,
     }
-
-    if task.task_type == "structure_review":
-        section = db.get(DocumentSection, task.target_id)
-        book_title = None
-        if section is not None:
-            version = db.get(SourceVersion, section.source_version_id)
-            book_title = version.source.title if version else None
-        title = section.title if section is not None else task.question_json.get("title", "?")
-        base["headline"] = f"Czy to jest tytuł rozdziału w książce „{book_title}”?" if book_title else "Czy to jest tytuł rozdziału?"
-        base["detail"] = title
-        base["book_title"] = book_title
-        return base
 
     if task.task_type == "extraction_review":
         statement = db.get(SourceStatement, task.target_id)
-        book_title, locator = None, None
-        if statement is not None and statement.evidence_id:
-            evidence = db.get(Evidence, statement.evidence_id)
-            if evidence:
-                info = _evidence_source_info(db, evidence)
-                book_title, locator = info.get("source_title"), info.get("locator")
         base["headline"] = "Sprawdź ten fragment wyciągnięty z tekstu:"
         base["detail"] = statement.text if statement is not None else task.question_json.get("evidence_quote", "?")
-        base["book_title"] = book_title
-        base["locator"] = locator
         base["reason"] = task.question_json.get("reason")
+        if statement is not None and statement.evidence_id:
+            evidence = db.get(Evidence, statement.evidence_id)
+            if evidence is not None:
+                ctx = _evidence_context(db, evidence)
+                base["book_title"] = ctx["source_title"]
+                base["locator"] = ctx["locator"]
+                base["page_url"] = ctx["page_url"]
+                base["paragraph"] = ctx["paragraph"]
         return base
 
     if task.task_type == "condition_review":
@@ -256,6 +312,24 @@ def _describe_task(db: Session, task: ReviewTask) -> dict:
         raw_text = task.question_json.get("raw_text", value.label if value else "?")
         base["headline"] = f"AI napotkało nowe określenie warunku: „{raw_text}”"
         base["note"] = f"Kategoria: {dimension.label}" if dimension else None
+        # Przyklad ilustracyjny, NIE jedyne miejsce wystapienia - ta sama
+        # fraza moze pojawic sie w wielu miejscach (occurrence_count mowi
+        # ile), a ConditionValue.code jest unikalny tylko per (dimension_id,
+        # code) - w rzadkim przypadku tej samej frazy w dwoch dimensions,
+        # przyklad moze pochodzic z innej kategorii. Akceptowalne, bo to
+        # tylko podglad dla redaktora, nie wplywa na zapis zadnych danych.
+        found = condition_context_by_code.get(value.code) if value is not None else None
+        if found is not None:
+            example = db.get(SourceStatement, found["example_id"])
+            base["occurrence_count"] = found["count"]
+            if example is not None and example.evidence_id:
+                evidence = db.get(Evidence, example.evidence_id)
+                if evidence is not None:
+                    ctx = _evidence_context(db, evidence)
+                    base["book_title"] = ctx["source_title"]
+                    base["locator"] = ctx["locator"]
+                    base["page_url"] = ctx["page_url"]
+                    base["paragraph"] = ctx["paragraph"]
         return base
 
     if task.task_type == "conflict_review":
