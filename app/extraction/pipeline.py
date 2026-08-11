@@ -7,6 +7,7 @@ Kazdy nieprzechodzacy walidacji wpis dostaje status=pending_review i
 review_task, zamiast trafic do generowania.
 """
 
+import re
 from datetime import datetime
 
 from app.db.base import SessionLocal
@@ -31,6 +32,18 @@ from app.extraction.numbers import NumberCandidate, find_number_candidates
 from app.extraction.validate import validate_statement
 
 CODE_VERSION = "b4"
+
+# Linijka spisu tresci (naglowek + kropki-prowadnice + numer strony, np.
+# "6.7.  Ogławianie . . . . . . . . . . . . 64") nie zawiera zadnej informacji
+# o uprawie - to czysto strukturalny fragment ksiazki. AI dostajac taki
+# fragment regularnie mylilo caly cytat ze slowami "Spis treści" (nie
+# zgadzajacym sie z rzeczywistym blokiem), przez co te linijki i tak zawsze
+# koncza w kolejce jako pending_review - lepiej w ogole nie wolac LLM.
+_TOC_DOT_LEADER_RE = re.compile(r"(\.\s*){5,}\d+\s*$")
+
+
+def _looks_like_table_of_contents_entry(text: str) -> bool:
+    return bool(_TOC_DOT_LEADER_RE.search(text))
 
 
 def extract_facts_for_version(source_version_id: int) -> None:
@@ -95,6 +108,8 @@ def extract_facts_for_version(source_version_id: int) -> None:
 
 
 def process_block(db, block, run, known_concepts, known_dimensions, default_subject, workspace_id) -> None:
+    if _looks_like_table_of_contents_entry(block.text):
+        return
     number_candidates = find_number_candidates(block.text)
     context_bundle = build_context_bundle(db, block)
     result = extract_statements(context_bundle, number_candidates, known_concepts, known_dimensions)

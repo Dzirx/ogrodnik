@@ -183,3 +183,40 @@ def test_irrelevant_statement_creates_no_fact(scenario, monkeypatch):
 
     statement = db.query(SourceStatement).filter_by(source_version_id=block.section.source_version_id).one()
     assert db.query(Fact).filter_by(source_statement_id=statement.id).count() == 0
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "6.7.  Ogławianie . .  .  .  .  .  .  .  .  .  .  .  .  .  .  .  .  64",
+        "8.2.  Soda  .  .  .  .  .  .  .  .  .  .  .  .  .  .  .  .  .  .  .  . 84",
+        "Spis treści . . . . . . . 3",
+    ],
+)
+def test_looks_like_table_of_contents_entry_true(text):
+    assert pipeline_module._looks_like_table_of_contents_entry(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Pomidory najlepiej rosną w glebie o odczynie lekko kwaśnym (pH 5,5-6,5).",
+        "Rozstawa 40-60 cm dla odmian wczesnych.",
+        "W temperaturze 30ºC cykl życiowy skośnika trwa około 29 dni",
+    ],
+)
+def test_looks_like_table_of_contents_entry_false(text):
+    assert pipeline_module._looks_like_table_of_contents_entry(text) is False
+
+
+def test_process_block_skips_table_of_contents_entry_without_calling_llm(scenario, monkeypatch):
+    db, workspace_id, subject, block, run = scenario
+    block.text = "6.7.  Ogławianie . .  .  .  .  .  .  .  .  .  .  .  .  .  .  .  .  64"
+    db.commit()
+    mock_extract = MagicMock()
+    monkeypatch.setattr(pipeline_module, "extract_statements", mock_extract)
+
+    pipeline_module.process_block(db, block, run, known_concepts=[], known_dimensions=[], default_subject=subject, workspace_id=workspace_id)
+
+    mock_extract.assert_not_called()
+    assert db.query(SourceStatement).filter_by(source_version_id=block.section.source_version_id).count() == 0
