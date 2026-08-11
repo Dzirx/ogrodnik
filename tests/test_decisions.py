@@ -2,9 +2,13 @@ import pytest
 
 from app.db.base import SessionLocal
 from app.db.models import (
+    ComparisonRun,
     ConditionAlias,
     ConditionDimension,
     ConditionValue,
+    Concept,
+    ConflictGroup,
+    ConflictMember,
     Decision,
     Evidence,
     Fact,
@@ -14,6 +18,7 @@ from app.db.models import (
     SourceBlock,
     SourceStatement,
     SourceVersion,
+    Subject,
     Workspace,
 )
 from app.extraction.decisions import approve_fact, backfill_evidence_status, decide, list_review_tasks
@@ -272,3 +277,110 @@ def test_list_review_tasks_filters_by_type_and_status(workspace):
     assert not any(t["id"] == task.id for t in open_tasks_after)
     resolved_tasks = list_review_tasks(task_type="extraction_review", status="resolved", limit=100_000)
     assert any(t["id"] == task.id for t in resolved_tasks)
+
+
+@pytest.fixture
+def compare_scenario():
+    # redaktor w GUI nie wie co to subject_id/concept_id, wiec decide()/
+    # approve_fact() musza same odpalic compare_facts po zatwierdzeniu -
+    # ten fixture (wzorem tests/test_compare.py) buduje subject+concept, zeby
+    # to zweryfikowac na realnym konflikcie, nie na mocku.
+    db = SessionLocal()
+    ws = Workspace(name="pytest-tmp-decisions-autocompare")
+    db.add(ws)
+    db.commit()
+    subject = Subject(workspace_id=ws.id, name="pomidor", status="approved")
+    db.add(subject)
+    db.commit()
+    concept = Concept(workspace_id=ws.id, code="test_concept", label="Test", data_type="numeric", status="approved")
+    db.add(concept)
+    db.commit()
+    source = Source(workspace_id=ws.id, kind="pdf_book", title="T", source_role="poradnik", rights_status="confirmed")
+    db.add(source)
+    db.commit()
+    version = SourceVersion(source_id=source.id, sha256="x", object_key="u")
+    db.add(version)
+    db.commit()
+
+    yield db, subject.id, concept.id, version.id
+
+    fact_ids = [f.id for f in db.query(Fact).filter_by(concept_id=concept.id).all()]
+    group_ids = [g.id for g in db.query(ConflictGroup).filter_by(concept_id=concept.id).all()]
+    task_ids = [
+        t.id
+        for t in db.query(ReviewTask)
+        .filter(ReviewTask.target_type == "conflict_group", ReviewTask.target_id.in_(group_ids))
+        .all()
+    ]
+    db.query(Decision).filter(Decision.task_id.in_(task_ids)).delete(synchronize_session=False)
+    db.query(ReviewTask).filter(ReviewTask.id.in_(task_ids)).delete(synchronize_session=False)
+    db.query(ConflictMember).filter(ConflictMember.conflict_group_id.in_(group_ids)).delete(synchronize_session=False)
+    db.query(ConflictGroup).filter(ConflictGroup.id.in_(group_ids)).delete(synchronize_session=False)
+    db.query(ComparisonRun).filter_by(concept_id=concept.id).delete(synchronize_session=False)
+    db.query(Fact).filter(Fact.id.in_(fact_ids)).delete(synchronize_session=False)
+    db.query(SourceStatement).filter_by(source_version_id=version.id).delete(synchronize_session=False)
+    db.query(SourceVersion).filter_by(id=version.id).delete()
+    db.query(Source).filter_by(id=source.id).delete()
+    db.query(Concept).filter_by(id=concept.id).delete()
+    db.query(Subject).filter_by(id=subject.id).delete()
+    db.query(Workspace).filter_by(id=ws.id).delete()
+    db.commit()
+    db.close()
+
+
+def _make_statement_and_fact(db, version_id, subject_id, concept_id, value_json, status):
+    statement = SourceStatement(
+        source_version_id=version_id, statement_kind="descriptive_fact", assertion_mode="is",
+        text="t", conditions_json={"context_state": "not_stated", "items": []}, status=status,
+    )
+    db.add(statement)
+    db.commit()
+    fact = Fact(
+        source_statement_id=statement.id, subject_id=subject_id, concept_id=concept_id,
+        original_value_json=value_json, conditions_json={"context_state": "not_stated", "items": []}, status=status,
+    )
+    db.add(fact)
+    db.commit()
+    return statement, fact
+
+
+def test_decide_approve_extraction_review_triggers_compare_facts(compare_scenario):
+    db, subject_id, concept_id, version_id = compare_scenario
+    _stmt_a, fact_a = _make_statement_and_fact(
+        db, version_id, subject_id, concept_id, {"type": "scalar", "value": 1, "unit": None}, status="approved"
+    )
+    statement_b, fact_b = _make_statement_and_fact(
+        db, version_id, subject_id, concept_id, {"type": "scalar", "value": 2, "unit": None}, status="pending_review"
+    )
+    task = ReviewTask(
+        task_type="extraction_review", target_type="source_statement", target_id=statement_b.id,
+        question_json={"reason": "test"},
+    )
+    db.add(task)
+    db.commit()
+
+    decide(task.id, "approve")
+
+    # fact_a byl juz approved, fact_b wlasnie zostal zatwierdzony przez
+    # decide() - to samo wywolanie MUSI odpalic compare_facts(subject, concept)
+    # bez udzialu redaktora, inaczej konflikt nigdy nie trafi do kolejki.
+    group = db.query(ConflictGroup).filter_by(subject_id=subject_id, concept_id=concept_id).one()
+    assert group.classification == "real_conflict"
+    member_fact_ids = {m.fact_id for m in db.query(ConflictMember).filter_by(conflict_group_id=group.id).all()}
+    assert member_fact_ids == {fact_a.id, fact_b.id}
+    assert db.query(ReviewTask).filter_by(task_type="conflict_review", target_id=group.id).count() == 1
+
+
+def test_approve_fact_triggers_compare_facts(compare_scenario):
+    db, subject_id, concept_id, version_id = compare_scenario
+    _stmt_a, fact_a = _make_statement_and_fact(
+        db, version_id, subject_id, concept_id, {"type": "scalar", "value": 1, "unit": None}, status="approved"
+    )
+    _stmt_b, fact_b = _make_statement_and_fact(
+        db, version_id, subject_id, concept_id, {"type": "scalar", "value": 2, "unit": None}, status="candidate"
+    )
+
+    approve_fact(fact_b.id)
+
+    group = db.query(ConflictGroup).filter_by(subject_id=subject_id, concept_id=concept_id).one()
+    assert group.classification == "real_conflict"

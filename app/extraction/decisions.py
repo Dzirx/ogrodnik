@@ -17,6 +17,8 @@ from app.db.base import SessionLocal
 from app.db.models import (
     ConditionAlias,
     ConditionValue,
+    ConflictGroup,
+    ConflictMember,
     Decision,
     Evidence,
     Fact,
@@ -24,6 +26,7 @@ from app.db.models import (
     ReviewTask,
     SourceStatement,
 )
+from app.extraction.compare import compare_facts
 
 
 def list_review_tasks(task_type: str | None = None, status: str = "open", limit: int = 20) -> list[dict]:
@@ -51,6 +54,8 @@ def decide(
     task_id: int,
     action: str,
     merge_into: str | None = None,
+    keep_fact_id: int | None = None,
+    disjoint_pair: tuple[str, str] | None = None,
     decided_by: str = "redaktor",
     note: str | None = None,
 ) -> str:
@@ -66,25 +71,50 @@ def decide(
             raise ValueError(f"review_task {task_id} jest juz rozwiazany")
 
         if task.task_type == "extraction_review":
-            summary = _decide_extraction(db, task, approve=(action == "approve"), decided_by=decided_by, note=note)
+            summary, affected_pairs = _decide_extraction(
+                db, task, approve=(action == "approve"), decided_by=decided_by, note=note
+            )
         elif task.task_type == "condition_review":
             summary = _decide_condition(
                 db, task, approve=(action == "approve"), merge_into=merge_into, decided_by=decided_by, note=note
             )
+            affected_pairs = []
+        elif task.task_type == "conflict_review":
+            summary = _decide_conflict(
+                db,
+                task,
+                action=action,
+                keep_fact_id=keep_fact_id,
+                disjoint_pair=disjoint_pair,
+                decided_by=decided_by,
+                note=note,
+            )
+            affected_pairs = []
         else:
             raise ValueError(f"decide nie obsluguje jeszcze task_type={task.task_type}")
 
         db.commit()
-        return summary
     finally:
         db.close()
 
+    # compare_facts otwiera wlasna sesje (SessionLocal) - musi zobaczyc
+    # zatwierdzenie faktu jako juz zacommitowane, wiec wolamy je PO db.commit()
+    # powyzej, nie w tej samej transakcji (GUI: redaktor nie wie co to
+    # subject_id/concept_id, zatwierdzenie faktu ma sam odpalic porownanie).
+    for subject_id, concept_id in affected_pairs:
+        compare_facts(subject_id, concept_id)
 
-def _decide_extraction(db, task: ReviewTask, approve: bool, decided_by: str, note: str | None) -> str:
+    return summary
+
+
+def _decide_extraction(
+    db, task: ReviewTask, approve: bool, decided_by: str, note: str | None
+) -> tuple[str, list[tuple[int, int]]]:
     statement = db.get(SourceStatement, task.target_id)
     new_status = "approved" if approve else "rejected"
     statement.status = new_status
-    for fact in db.query(Fact).filter_by(source_statement_id=statement.id).all():
+    facts = db.query(Fact).filter_by(source_statement_id=statement.id).all()
+    for fact in facts:
         fact.status = new_status
 
     if approve and statement.evidence_id is not None:
@@ -102,7 +132,8 @@ def _decide_extraction(db, task: ReviewTask, approve: bool, decided_by: str, not
             note=note,
         )
     )
-    return f"source_statement {statement.id} -> {new_status}"
+    affected_pairs = [(f.subject_id, f.concept_id) for f in facts] if approve else []
+    return f"source_statement {statement.id} -> {new_status}", affected_pairs
 
 
 def _decide_condition(db, task: ReviewTask, approve: bool, merge_into: str | None, decided_by: str, note: str | None) -> str:
@@ -161,6 +192,81 @@ def _decide_condition(db, task: ReviewTask, approve: bool, merge_into: str | Non
     return f"condition_value {candidate_value.id} -> alias '{raw_text}' potwierdzony na {target_value.code}"
 
 
+def _decide_conflict(
+    db,
+    task: ReviewTask,
+    action: str,
+    keep_fact_id: int | None,
+    disjoint_pair: tuple[str, str] | None,
+    decided_by: str,
+    note: str | None,
+) -> str:
+    """Rozstrzyga conflict_review (dziura z Etapu B - decide() go dotad nie
+    obslugiwal). `keep_fact_id`/`disjoint_pair` sa wzajemnie wykluczajace sie
+    warianty akcji "approve" - ktory ma sens zalezy od `classification` w
+    task.question_json (real_conflict -> keep_fact_id, needs_review ->
+    disjoint_pair; unknown_context nie ma tu naprawy, tylko reject - patrz
+    docs/plans, prawdziwa naprawa to osobny condition_review)."""
+    group = db.get(ConflictGroup, task.target_id)
+    if group is None:
+        raise ValueError(f"conflict_group {task.target_id} nie istnieje")
+
+    if action == "reject":
+        group.status = "resolved"
+        _resolve_task(db, task)
+        db.add(
+            Decision(
+                task_id=task.id,
+                decision_type="dismiss_conflict_review",
+                payload_json={"conflict_group_id": group.id},
+                decided_by=decided_by,
+                note=note,
+            )
+        )
+        return f"conflict_group {group.id} -> odrzucone (bez zmian w faktach)"
+
+    if keep_fact_id is not None:
+        member_fact_ids = {
+            m.fact_id for m in db.query(ConflictMember).filter_by(conflict_group_id=group.id).all()
+        }
+        if keep_fact_id not in member_fact_ids:
+            raise ValueError(f"fact {keep_fact_id} nie jest czlonkiem conflict_group {group.id}")
+        for fact_id in member_fact_ids:
+            fact = db.get(Fact, fact_id)
+            fact.status = "approved" if fact_id == keep_fact_id else "rejected"
+        group.status = "resolved"
+        _resolve_task(db, task)
+        db.add(
+            Decision(
+                task_id=task.id,
+                decision_type="resolve_conflict_keep_fact",
+                payload_json={"conflict_group_id": group.id, "keep_fact_id": keep_fact_id},
+                decided_by=decided_by,
+                note=note,
+            )
+        )
+        return f"conflict_group {group.id} -> fact {keep_fact_id} zatwierdzony, reszta odrzucona"
+
+    if disjoint_pair is not None:
+        group.status = "resolved"
+        _resolve_task(db, task)
+        db.add(
+            Decision(
+                task_id=task.id,
+                decision_type="mark_conditions_disjoint",
+                payload_json={"pair": list(disjoint_pair), "conflict_group_id": group.id},
+                decided_by=decided_by,
+                note=note,
+            )
+        )
+        return (
+            f"warunki '{disjoint_pair[0]}' i '{disjoint_pair[1]}' oznaczone jako rozlaczne "
+            f"(zadziala przy nastepnym porownaniu)"
+        )
+
+    raise ValueError("approve dla conflict_review wymaga keep_fact_id albo disjoint_pair")
+
+
 def _resolve_task(db, task: ReviewTask) -> None:
     task.status = "resolved"
     task.resolved_at = datetime.utcnow()
@@ -202,9 +308,14 @@ def approve_fact(fact_id: int, decided_by: str = "redaktor", note: str | None = 
             )
         )
         db.commit()
-        return f"fact {fact.id} -> approved"
+        subject_id, concept_id = fact.subject_id, fact.concept_id
     finally:
         db.close()
+
+    # patrz komentarz w decide() - compare_facts wolane po commicie, w
+    # nowej sesji, zeby zobaczylo ten fakt jako juz approved.
+    compare_facts(subject_id, concept_id)
+    return f"fact {fact_id} -> approved"
 
 
 def backfill_evidence_status() -> int:
