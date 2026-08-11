@@ -6,6 +6,9 @@ from sqlalchemy.orm import Session
 from app.db.base import get_db
 from app.db.models import (
     Concept,
+    ConditionDimension,
+    ConditionValue,
+    ConflictGroup,
     DocumentSection,
     DocumentVersion,
     Evidence,
@@ -20,8 +23,15 @@ from app.db.models import (
     SourceVersion,
     Workspace,
 )
-from app.generation.render import format_value
+from app.generation.render import _evidence_source_info, format_value
 from app.ingest.storage import download_bytes
+
+TASK_TYPE_LABELS = {
+    "structure_review": "Struktura dokumentu",
+    "extraction_review": "Wyciągnięty fakt",
+    "condition_review": "Nowy warunek",
+    "conflict_review": "Konflikt wartości",
+}
 
 router = APIRouter()
 templates = Jinja2Templates(directory="app/templates")
@@ -150,10 +160,123 @@ def review_tasks_list(
     if task_type:
         query = query.filter_by(task_type=task_type)
     tasks = query.order_by(ReviewTask.id).limit(200).all()
+    described = [_describe_task(db, t) for t in tasks]
     return templates.TemplateResponse(
         "review_tasks.html",
-        {"request": request, "tasks": tasks, "task_type": task_type, "status": status, "error": error},
+        {
+            "request": request,
+            "tasks": described,
+            "task_type": task_type,
+            "status": status,
+            "error": error,
+            "type_labels": TASK_TYPE_LABELS,
+        },
     )
+
+
+def _condition_summary(conditions_json: dict | None) -> str:
+    conditions_json = conditions_json or {}
+    state = conditions_json.get("context_state")
+    items = conditions_json.get("items") or []
+    raw_texts = [i.get("raw_text", "?") for i in items]
+    if state == "not_stated":
+        return "bez warunku (dotyczy zawsze)"
+    if state == "complete":
+        return "warunek: " + ", ".join(raw_texts) if raw_texts else "warunek (rozpoznany)"
+    return "warunek niejasny: „" + ", ".join(raw_texts) + "”" if raw_texts else "warunek niejasny"
+
+
+def _fact_display(db: Session, fact: Fact) -> dict:
+    concept = db.get(Concept, fact.concept_id) if fact.concept_id else None
+    primary_link = db.query(FactEvidence).filter_by(fact_id=fact.id, role="primary").one_or_none()
+    source_label = "nieznane źródło"
+    if primary_link:
+        evidence = db.get(Evidence, primary_link.evidence_id)
+        if evidence:
+            info = _evidence_source_info(db, evidence)
+            parts = [p for p in [info.get("source_title"), info.get("locator")] if p]
+            source_label = ", ".join(parts) if parts else source_label
+    return {
+        "id": fact.id,
+        "value_str": format_value(fact.original_value_json, fact.original_value_text),
+        "condition_str": _condition_summary(fact.conditions_json),
+        "source_label": source_label,
+    }
+
+
+def _describe_task(db: Session, task: ReviewTask) -> dict:
+    """Zamienia surowy ReviewTask (kody, question_json) na zdania po polsku,
+    zrozumiale dla redaktora bez wiedzy technicznej - patrz rozmowa z
+    uzytkownikiem: interfejs sam musi byc zrozumialy, nie tylko wytlumaczony
+    na czacie."""
+    base = {
+        "id": task.id,
+        "task_type": task.task_type,
+        "type_label": TASK_TYPE_LABELS.get(task.task_type, task.task_type),
+        "headline": None,
+        "detail": None,
+        "book_title": None,
+        "locator": None,
+        "reason": None,
+        "facts": [],
+        "classification": None,
+        "note": None,
+    }
+
+    if task.task_type == "structure_review":
+        section = db.get(DocumentSection, task.target_id)
+        book_title = None
+        if section is not None:
+            version = db.get(SourceVersion, section.source_version_id)
+            book_title = version.source.title if version else None
+        title = section.title if section is not None else task.question_json.get("title", "?")
+        base["headline"] = f"Czy to jest tytuł rozdziału w książce „{book_title}”?" if book_title else "Czy to jest tytuł rozdziału?"
+        base["detail"] = title
+        base["book_title"] = book_title
+        return base
+
+    if task.task_type == "extraction_review":
+        statement = db.get(SourceStatement, task.target_id)
+        book_title, locator = None, None
+        if statement is not None and statement.evidence_id:
+            evidence = db.get(Evidence, statement.evidence_id)
+            if evidence:
+                info = _evidence_source_info(db, evidence)
+                book_title, locator = info.get("source_title"), info.get("locator")
+        base["headline"] = "Sprawdź ten fragment wyciągnięty z tekstu:"
+        base["detail"] = statement.text if statement is not None else task.question_json.get("evidence_quote", "?")
+        base["book_title"] = book_title
+        base["locator"] = locator
+        base["reason"] = task.question_json.get("reason")
+        return base
+
+    if task.task_type == "condition_review":
+        value = db.get(ConditionValue, task.target_id)
+        dimension = db.get(ConditionDimension, value.dimension_id) if value else None
+        raw_text = task.question_json.get("raw_text", value.label if value else "?")
+        base["headline"] = f"AI napotkało nowe określenie warunku: „{raw_text}”"
+        base["note"] = f"Kategoria: {dimension.label}" if dimension else None
+        return base
+
+    if task.task_type == "conflict_review":
+        group = db.get(ConflictGroup, task.target_id)
+        classification = task.question_json.get("classification")
+        fact_ids = task.question_json.get("fact_ids", [])
+        facts = [_fact_display(db, f) for f in db.query(Fact).filter(Fact.id.in_(fact_ids)).all()]
+        concept = db.get(Concept, group.concept_id) if group else None
+        concept_label = concept.label if concept else "tego samego pojęcia"
+        if classification == "unknown_context":
+            base["headline"] = f"Kilka faktów o „{concept_label}” ma niejasny warunek — nie wiadomo, czy dotyczą tej samej sytuacji."
+        elif classification == "real_conflict":
+            base["headline"] = f"Źródła podają RÓŻNE wartości dla „{concept_label}” w tej samej sytuacji:"
+        else:
+            base["headline"] = f"Źródła podają różne wartości dla „{concept_label}” w różnych warunkach:"
+        base["facts"] = facts
+        base["classification"] = classification
+        return base
+
+    base["headline"] = task.question_json
+    return base
 
 
 @router.get("/concepts", response_class=HTMLResponse)

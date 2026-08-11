@@ -2,95 +2,127 @@
 {% block title %}Kolejka weryfikacji{% endblock %}
 {% block content %}
 <h1>Kolejka weryfikacji</h1>
+<p>Tutaj czekają rzeczy, które komputer sam wyciągnął z Twoich książek, ale nie jest ich pewny — sprawdź i zdecyduj.</p>
 {% if error %}<p class="needs-review">Błąd: {{ error }}</p>{% endif %}
 <p>
-  Status: <strong>{{ status }}</strong>{% if task_type %}, typ: <strong>{{ task_type }}</strong>{% endif %}
-  — {{ tasks|length }} zadań (limit 200).
+  Pokazuję: <strong>{{ tasks|length }}</strong> {% if status == "open" %}rzeczy do sprawdzenia{% else %}już rozstrzygniętych{% endif %}
+  {% if task_type %}(typ: {{ type_labels.get(task_type, task_type) }}){% endif %}.
 </p>
 <p>
-  Filtruj typ:
+  Pokaż tylko:
   <a href="/review-tasks?status={{ status }}">wszystkie</a>
-  {% for t in ["structure_review", "extraction_review", "condition_review", "conflict_review"] %}
-    | <a href="/review-tasks?status={{ status }}&task_type={{ t }}">{{ t }}</a>
+  {% for tt, label in type_labels.items() %}
+    | <a href="/review-tasks?status={{ status }}&task_type={{ tt }}">{{ label }}</a>
   {% endfor %}
+  {% if status == "open" %}
+    | <a href="/review-tasks?status=resolved">pokaż już rozstrzygnięte</a>
+  {% else %}
+    | <a href="/review-tasks?status=open">pokaż do sprawdzenia</a>
+  {% endif %}
 </p>
+
 {% if tasks %}
-<table border="1" cellpadding="6" cellspacing="0">
-  <tr><th>#</th><th>typ</th><th>cel</th><th>pytanie</th><th>akcja</th></tr>
-  {% for t in tasks %}
-  <tr>
-    <td>{{ t.id }}</td>
-    <td>{{ t.task_type }}</td>
-    <td>{{ t.target_type }}={{ t.target_id }}</td>
-    <td><pre>{{ t.question_json }}</pre></td>
-    <td>
-      {% if status != "open" %}
-        —
-      {% elif t.task_type == "extraction_review" %}
-        <form method="post" action="/review-tasks/{{ t.id }}/decide" style="display:inline">
-          <input type="hidden" name="action" value="approve">
-          <input type="hidden" name="status" value="{{ status }}">
-          <input type="hidden" name="task_type" value="{{ task_type or '' }}">
-          <button type="submit">Zatwierdź</button>
-        </form>
-        <form method="post" action="/review-tasks/{{ t.id }}/decide" style="display:inline">
-          <input type="hidden" name="action" value="reject">
-          <input type="hidden" name="status" value="{{ status }}">
-          <input type="hidden" name="task_type" value="{{ task_type or '' }}">
-          <button type="submit">Odrzuć</button>
-        </form>
-      {% elif t.task_type == "condition_review" %}
-        <form method="post" action="/review-tasks/{{ t.id }}/decide" style="display:inline">
-          <input type="hidden" name="action" value="approve">
-          <input type="hidden" name="status" value="{{ status }}">
-          <input type="hidden" name="task_type" value="{{ task_type or '' }}">
-          <input type="text" name="merge_into" placeholder="kod do scalenia (opcjonalnie)" size="16">
-          <button type="submit">Zatwierdź / scal</button>
-        </form>
-        <form method="post" action="/review-tasks/{{ t.id }}/decide" style="display:inline">
-          <input type="hidden" name="action" value="reject">
-          <input type="hidden" name="status" value="{{ status }}">
-          <input type="hidden" name="task_type" value="{{ task_type or '' }}">
-          <button type="submit">Odrzuć</button>
-        </form>
-      {% elif t.task_type == "conflict_review" %}
-        <form method="post" action="/review-tasks/{{ t.id }}/decide" style="display:inline">
-          <input type="hidden" name="action" value="reject">
-          <input type="hidden" name="status" value="{{ status }}">
-          <input type="hidden" name="task_type" value="{{ task_type or '' }}">
-          <button type="submit">Odrzuć zgłoszenie</button>
-        </form>
-        {% if t.question_json.classification != "unknown_context" %}
-        <br>
-        <form method="post" action="/review-tasks/{{ t.id }}/decide" style="display:inline">
-          <input type="hidden" name="action" value="approve">
-          <input type="hidden" name="status" value="{{ status }}">
-          <input type="hidden" name="task_type" value="{{ task_type or '' }}">
-          <select name="keep_fact_id">
-            {% for fid in t.question_json.fact_ids %}<option value="{{ fid }}">zatwierdź fakt #{{ fid }}, resztę odrzuć</option>{% endfor %}
-          </select>
-          <button type="submit">OK</button>
-        </form>
-        <br>
-        <form method="post" action="/review-tasks/{{ t.id }}/decide" style="display:inline">
-          <input type="hidden" name="action" value="approve">
-          <input type="hidden" name="status" value="{{ status }}">
-          <input type="hidden" name="task_type" value="{{ task_type or '' }}">
-          <input type="text" name="disjoint_pair_a" placeholder="dim=wartość_a" size="16">
-          <input type="text" name="disjoint_pair_b" placeholder="dim=wartość_b" size="16">
-          <button type="submit">Oznacz jako warunki rozłączne</button>
-        </form>
-        {% else %}
-        <p><small>Naprawa to osobny <code>condition_review</code> (mapowanie frazy warunku), nie decyzja o konflikcie.</small></p>
-        {% endif %}
-      {% else %}
-        <em>brak obsługi w GUI dla {{ t.task_type }}</em>
-      {% endif %}
-    </td>
-  </tr>
-  {% endfor %}
-</table>
+{% for t in tasks %}
+<div class="block">
+  <p><small>#{{ t.id }} — {{ t.type_label }}</small></p>
+  <p><strong>{{ t.headline }}</strong></p>
+
+  {% if t.detail %}
+  <p><em>„{{ t.detail }}”</em></p>
+  {% endif %}
+
+  {% if t.note %}
+  <p><small>{{ t.note }}</small></p>
+  {% endif %}
+
+  {% if t.book_title %}
+  <p><small>Źródło: {{ t.book_title }}{% if t.locator %}, {{ t.locator }}{% endif %}</small></p>
+  {% endif %}
+
+  {% if t.reason %}
+  <p><small>Powód do sprawdzenia: {{ t.reason }}</small></p>
+  {% endif %}
+
+  {% if t.facts %}
+  <table border="1" cellpadding="6" cellspacing="0">
+    <tr><th>Wartość</th><th>Warunek</th><th>Źródło</th></tr>
+    {% for f in t.facts %}
+    <tr><td>{{ f.value_str }}</td><td>{{ f.condition_str }}</td><td>{{ f.source_label }}</td></tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+
+  <p>
+  {% if status != "open" %}
+    <small>(już rozstrzygnięte)</small>
+  {% elif t.task_type == "structure_review" %}
+    <em>Ten typ nie ma jeszcze przycisku decyzji — daj mi znać, jeśli chcesz, żebym go dobudował.</em>
+  {% elif t.task_type == "extraction_review" %}
+    <form method="post" action="/review-tasks/{{ t.id }}/decide" style="display:inline">
+      <input type="hidden" name="action" value="approve">
+      <input type="hidden" name="status" value="{{ status }}">
+      <input type="hidden" name="task_type" value="{{ task_type or '' }}">
+      <button type="submit">Tak, to prawda — zatwierdź</button>
+    </form>
+    <form method="post" action="/review-tasks/{{ t.id }}/decide" style="display:inline">
+      <input type="hidden" name="action" value="reject">
+      <input type="hidden" name="status" value="{{ status }}">
+      <input type="hidden" name="task_type" value="{{ task_type or '' }}">
+      <button type="submit">Nie, odrzuć</button>
+    </form>
+  {% elif t.task_type == "condition_review" %}
+    <form method="post" action="/review-tasks/{{ t.id }}/decide" style="display:inline">
+      <input type="hidden" name="action" value="approve">
+      <input type="hidden" name="status" value="{{ status }}">
+      <input type="hidden" name="task_type" value="{{ task_type or '' }}">
+      <input type="text" name="merge_into" placeholder="albo wpisz kod istniejącego, żeby scalić" size="24">
+      <button type="submit">Zatwierdź jako nowy / scal</button>
+    </form>
+    <form method="post" action="/review-tasks/{{ t.id }}/decide" style="display:inline">
+      <input type="hidden" name="action" value="reject">
+      <input type="hidden" name="status" value="{{ status }}">
+      <input type="hidden" name="task_type" value="{{ task_type or '' }}">
+      <button type="submit">To nie jest warunek — odrzuć</button>
+    </form>
+  {% elif t.task_type == "conflict_review" %}
+    <form method="post" action="/review-tasks/{{ t.id }}/decide" style="display:inline">
+      <input type="hidden" name="action" value="reject">
+      <input type="hidden" name="status" value="{{ status }}">
+      <input type="hidden" name="task_type" value="{{ task_type or '' }}">
+      <button type="submit">Odłóż na później (bez decyzji)</button>
+    </form>
+    {% if t.classification != "unknown_context" and t.facts %}
+    <br>
+    <form method="post" action="/review-tasks/{{ t.id }}/decide" style="display:inline">
+      <input type="hidden" name="action" value="approve">
+      <input type="hidden" name="status" value="{{ status }}">
+      <input type="hidden" name="task_type" value="{{ task_type or '' }}">
+      <select name="keep_fact_id">
+        {% for f in t.facts %}<option value="{{ f.id }}">poprawna wartość: {{ f.value_str }} ({{ f.source_label }})</option>{% endfor %}
+      </select>
+      <button type="submit">Wybierz jako poprawne</button>
+    </form>
+    <br>
+    <details style="display:inline-block">
+      <summary>To nie jest sprzeczność — obie wartości są prawdziwe, tylko w innych warunkach</summary>
+      <form method="post" action="/review-tasks/{{ t.id }}/decide">
+        <input type="hidden" name="action" value="approve">
+        <input type="hidden" name="status" value="{{ status }}">
+        <input type="hidden" name="task_type" value="{{ task_type or '' }}">
+        <p>Wpisz warunek pierwszej wartości i warunek drugiej, dokładnie tak jak w bazie (np. <code>growing_system=open_field</code>):</p>
+        <input type="text" name="disjoint_pair_a" placeholder="warunek A" size="24">
+        <input type="text" name="disjoint_pair_b" placeholder="warunek B" size="24">
+        <button type="submit">Oznacz jako różne sytuacje</button>
+      </form>
+    </details>
+    {% endif %}
+  {% else %}
+    <em>brak obsługi w GUI dla {{ t.task_type }}</em>
+  {% endif %}
+  </p>
+</div>
+{% endfor %}
 {% else %}
-<p>Brak zadań spełniających kryteria.</p>
+<p>Brak rzeczy spełniających kryteria.</p>
 {% endif %}
 {% endblock %}
