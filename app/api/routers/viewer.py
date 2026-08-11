@@ -7,9 +7,11 @@ from sqlalchemy.orm import Session
 from app.db.base import get_db
 from app.db.models import (
     Concept,
+    ConditionAlias,
     ConditionDimension,
     ConditionValue,
     ConflictGroup,
+    Decision,
     DocumentSection,
     DocumentVersion,
     Evidence,
@@ -199,7 +201,18 @@ def review_tasks_list(
         ).all()
         condition_context_by_code = {r.code: {"example_id": r.example_id, "count": r.cnt} for r in rows}
 
-    described = [_describe_task(db, t, condition_context_by_code) for t in tasks]
+    # Rozstrzygniete zadania nie pokazywaly NIGDZIE na ekranie, co faktycznie
+    # zostalo zdecydowane - trzeba bylo pytac o to na czacie. Jedno zapytanie
+    # na cala strone (nie per-zadanie), zgodnie z ta sama dyscyplina co
+    # condition_context_by_code powyzej.
+    decisions_by_task_id: dict[int, Decision] = {}
+    if tasks:
+        decisions_by_task_id = {
+            d.task_id: d
+            for d in db.query(Decision).filter(Decision.task_id.in_([t.id for t in tasks])).all()
+        }
+
+    described = [_describe_task(db, t, condition_context_by_code, decisions_by_task_id) for t in tasks]
     return templates.TemplateResponse(
         "review_tasks.html",
         {
@@ -268,7 +281,9 @@ def _fact_display(db: Session, fact: Fact) -> dict:
     }
 
 
-def _describe_task(db: Session, task: ReviewTask, condition_context_by_code: dict[str, dict]) -> dict:
+def _describe_task(
+    db: Session, task: ReviewTask, condition_context_by_code: dict[str, dict], decisions_by_task_id: dict[int, Decision]
+) -> dict:
     """Zamienia surowy ReviewTask (kody, question_json) na zdania po polsku,
     zrozumiale dla redaktora bez wiedzy technicznej - patrz rozmowa z
     uzytkownikiem: interfejs sam musi byc zrozumialy, nie tylko wytlumaczony
@@ -289,7 +304,9 @@ def _describe_task(db: Session, task: ReviewTask, condition_context_by_code: dic
         "classification": None,
         "note": None,
         "occurrence_count": None,
+        "outcome": None,
     }
+    decision = decisions_by_task_id.get(task.id)
 
     if task.task_type == "extraction_review":
         statement = db.get(SourceStatement, task.target_id)
@@ -304,6 +321,18 @@ def _describe_task(db: Session, task: ReviewTask, condition_context_by_code: dic
                 base["locator"] = ctx["locator"]
                 base["page_url"] = ctx["page_url"]
                 base["paragraph"] = ctx["paragraph"]
+        if decision is not None:
+            base["outcome"] = (
+                "Zatwierdzono ten fragment jako prawdziwy fakt."
+                if decision.decision_type == "approve_statement"
+                else "Odrzucono ten fragment."
+            )
+        elif statement is not None and statement.status in ("approved", "rejected"):
+            base["outcome"] = (
+                "Zatwierdzono ten fragment jako prawdziwy fakt."
+                if statement.status == "approved"
+                else "Odrzucono ten fragment."
+            )
         return base
 
     if task.task_type == "condition_review":
@@ -330,6 +359,34 @@ def _describe_task(db: Session, task: ReviewTask, condition_context_by_code: dic
                     base["locator"] = ctx["locator"]
                     base["page_url"] = ctx["page_url"]
                     base["paragraph"] = ctx["paragraph"]
+        if decision is not None:
+            if decision.decision_type == "reject_condition_value":
+                base["outcome"] = "Odrzucono — uznano, że to nie jest warunek uprawy."
+            elif decision.decision_type == "confirm_condition_value":
+                base["outcome"] = "Zatwierdzono jako nowy, samodzielny warunek."
+            elif decision.decision_type == "merge_condition_alias":
+                target = db.get(ConditionValue, decision.payload_json.get("target_value_id"))
+                base["outcome"] = (
+                    f"Scalono z już znanym warunkiem: „{target.label}”." if target else "Scalono z już znanym warunkiem."
+                )
+        elif value is not None and value.status in ("approved", "rejected", "superseded"):
+            # Historyczne wpisy bez zapisanej Decision (sprzed tego mechanizmu)
+            # - fallback na aktualny status samej wartosci, zeby ekran nie
+            # udawal, ze nic sie nie stalo.
+            if value.status == "rejected":
+                base["outcome"] = "Odrzucono — uznano, że to nie jest warunek uprawy."
+            elif value.status == "approved":
+                base["outcome"] = "Zatwierdzono jako nowy, samodzielny warunek."
+            else:
+                alias = (
+                    db.query(ConditionAlias)
+                    .filter_by(dimension_id=value.dimension_id, alias_text=raw_text)
+                    .one_or_none()
+                )
+                target = db.get(ConditionValue, alias.value_id) if alias else None
+                base["outcome"] = (
+                    f"Scalono z już znanym warunkiem: „{target.label}”." if target else "Scalono z już znanym warunkiem."
+                )
         return base
 
     if task.task_type == "conflict_review":
@@ -347,6 +404,14 @@ def _describe_task(db: Session, task: ReviewTask, condition_context_by_code: dic
             base["headline"] = f"Źródła podają różne wartości dla „{concept_label}” w różnych warunkach:"
         base["facts"] = facts
         base["classification"] = classification
+        if decision is not None:
+            if decision.decision_type == "dismiss_conflict_review":
+                base["outcome"] = "Odłożono bez decyzji."
+            elif decision.decision_type == "resolve_conflict_keep_fact":
+                base["outcome"] = "Wybrano jedną z wartości jako poprawną, resztę odrzucono."
+            elif decision.decision_type == "mark_conditions_disjoint":
+                pair = decision.payload_json.get("pair", [])
+                base["outcome"] = f"Oznaczono jako różne sytuacje: {', '.join(pair)}."
         return base
 
     base["headline"] = task.question_json

@@ -73,7 +73,7 @@
 
   <p>
   {% if status != "open" %}
-    <small>(już rozstrzygnięte)</small>
+    <small><strong>Decyzja:</strong> {{ t.outcome or "rozstrzygnięte, ale nie udało się odtworzyć szczegółów decyzji." }}</small>
   {% elif t.task_type == "extraction_review" %}
     <form method="post" action="/review-tasks/{{ t.id }}/decide" style="display:inline">
       <input type="hidden" name="action" value="approve">
