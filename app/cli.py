@@ -12,6 +12,8 @@ from app.ingest.pipeline import build_structure
 from app.worker.queue import ingest_queue
 from app.extraction.compare import compare_facts
 from app.extraction.decisions import approve_fact
+from app.extraction.decisions import auto_approve_facts_with_verified_number
+from app.extraction.decisions import auto_approve_qualitative_statements
 from app.extraction.decisions import backfill_evidence_status
 from app.extraction.decisions import decide as decide_review_task
 from app.extraction.decisions import list_review_tasks
@@ -222,6 +224,18 @@ def backfill_evidence_status_cmd(args: argparse.Namespace) -> int:
     return 0
 
 
+def auto_approve_qualitative_statements_cmd(args: argparse.Namespace) -> int:
+    updated = auto_approve_qualitative_statements()
+    print(f"auto-approve-qualitative-statements: zatwierdzono {updated} statementow")
+    return 0
+
+
+def auto_approve_facts_with_verified_number_cmd(args: argparse.Namespace) -> int:
+    updated = auto_approve_facts_with_verified_number()
+    print(f"auto-approve-facts-verified-number: zatwierdzono {updated} faktow")
+    return 0
+
+
 def compare_facts_cmd(args: argparse.Namespace) -> int:
     from app.db.models import Concept, Subject
 
@@ -351,6 +365,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Ustawia evidence_status='approved' dla evidence powiazanego z juz zatwierdzonymi statements/facts",
     )
     p_backfill.set_defaults(func=backfill_evidence_status_cmd)
+
+    p_auto_approve = sub.add_parser(
+        "auto-approve-qualitative-statements",
+        help="Jednorazowo zatwierdza istniejace statementy bez liczby w cytacie (patrz docs/plans)",
+    )
+    p_auto_approve.set_defaults(func=auto_approve_qualitative_statements_cmd)
+
+    p_auto_approve_facts = sub.add_parser(
+        "auto-approve-facts-verified-number",
+        help="Jednorazowo zatwierdza fakty z poprawna liczba+jednostka, ale niezgodnym cytatem (patrz docs/plans)",
+    )
+    p_auto_approve_facts.set_defaults(func=auto_approve_facts_with_verified_number_cmd)
 
     p_compare = sub.add_parser("compare-facts", help="Porownuje zatwierdzone facts dla subject+concept")
     p_compare.add_argument("--subject", required=True)

@@ -11,12 +11,14 @@ zalozenie do zweryfikowania, jesli przyszly etap zacznie dzielic evidence
 miedzy statements/facts.
 """
 
+import re
 from datetime import datetime
 
 from app.db.base import SessionLocal
 from app.db.models import (
     ConditionAlias,
     ConditionValue,
+    Concept,
     ConflictGroup,
     ConflictMember,
     Decision,
@@ -26,7 +28,10 @@ from app.db.models import (
     ReviewTask,
     SourceStatement,
 )
-from app.extraction.compare import compare_facts
+from app.extraction.compare import compare_facts, effective_signature
+from app.extraction.validate import normalize_unit
+
+_HAS_DIGIT_RE = re.compile(r"\d")
 
 
 def list_review_tasks(task_type: str | None = None, status: str = "open", limit: int = 20) -> list[dict]:
@@ -344,6 +349,138 @@ def backfill_evidence_status() -> int:
             if evidence.evidence_status != "approved":
                 evidence.evidence_status = "approved"
                 updated += 1
+
+        db.commit()
+        return updated
+    finally:
+        db.close()
+
+
+def auto_approve_qualitative_statements() -> int:
+    """Jednorazowa korekta danych (nie migracja schematu) - przed wprowadzeniem
+    auto-zatwierdzania zdan bez liczby (app/extraction/pipeline.py::_persist_statement),
+    statementy wyekstrahowane wczesniej utknely w 'candidate'/'pending_review'
+    bez zadnej sciezki do 'approved'. Uzywa obecnosci cyfry w statement.text jako
+    proxy "czy to fakt liczbowy" (SourceStatement nie ma zapisanego oryginalnego
+    has_value) - kazdy cytat twierdzenia liczbowego prawie na pewno zawiera te
+    cyfry w swoim tekscie. Statementy z nierozstrzygnietym warunkiem
+    (effective_signature is None) NIE sa zatwierdzane - czekaja na
+    condition_review, tak jak Facts. Idempotentna - bezpieczna do wielokrotnego
+    uruchamiania, np. po kolejnej partii rozstrzygnietych condition_review.
+    Zwraca liczbe zatwierdzonych statementow."""
+    db = SessionLocal()
+    try:
+        candidates = (
+            db.query(SourceStatement)
+            .filter(SourceStatement.status.in_(["candidate", "pending_review"]))
+            .all()
+        )
+        updated = 0
+        for statement in candidates:
+            if _HAS_DIGIT_RE.search(statement.text):
+                continue  # ma cyfre - to prawdopodobnie fakt liczbowy, zostaw pod scisla weryfikacje
+            if effective_signature(statement) is None:
+                continue  # warunek zgloszony, ale niezmapowany (context_state='unknown') - czeka na condition_review
+
+            statement.status = "approved"
+            statement.review_reason = None
+            if statement.evidence_id is not None:
+                evidence = db.get(Evidence, statement.evidence_id)
+                if evidence is not None:
+                    evidence.evidence_status = "approved"
+
+            open_task = (
+                db.query(ReviewTask)
+                .filter_by(
+                    task_type="extraction_review",
+                    target_type="source_statement",
+                    target_id=statement.id,
+                    status="open",
+                )
+                .one_or_none()
+            )
+            if open_task is not None:
+                open_task.status = "resolved"
+                open_task.resolved_at = datetime.utcnow()
+
+            db.add(
+                Decision(
+                    task_id=open_task.id if open_task is not None else None,
+                    decision_type="auto_approve_qualitative_statement",
+                    payload_json={"source_statement_id": statement.id},
+                    decided_by="system",
+                    note="brak cyfry w cytacie - zdanie jakosciowe nie wymaga recznej weryfikacji dokladnosci cytatu",
+                )
+            )
+            updated += 1
+
+        db.commit()
+        return updated
+    finally:
+        db.close()
+
+
+def auto_approve_facts_with_verified_number() -> int:
+    """Jednorazowa korekta danych (nie migracja schematu) - przed zmiana w
+    app/extraction/validate.py (patrz docs/plans), fakt z poprawna
+    liczba+jednostka, ale niezgodnym cytatem (artefakt PDF/parafraza AI),
+    i tak szedl do pending_review - cytat byl sprawdzany PRZED liczba i
+    blokowal cale sprawdzenie. Uzywa juz zapisanego Fact.original_value_json
+    (typ scalar/range/ratio = dowod, ze number_candidate_index byl przy
+    ekstrakcji prawidlowy - w przeciwnym razie _build_value_json zapisalby
+    typ "text"). Idempotentna."""
+    db = SessionLocal()
+    try:
+        facts = db.query(Fact).filter(Fact.status.in_(["candidate", "pending_review"])).all()
+        updated = 0
+        for fact in facts:
+            value = fact.original_value_json or {}
+            if value.get("type") not in ("scalar", "range", "ratio"):
+                continue  # bez liczby - inna sciezka (auto_approve_qualitative_statements) albo wymaga recznej weryfikacji
+
+            concept = db.get(Concept, fact.concept_id) if fact.concept_id else None
+            if concept is not None and concept.canonical_unit is not None:
+                if normalize_unit(value.get("unit")) != normalize_unit(concept.canonical_unit):
+                    continue  # jednostka faktycznie sie nie zgadza - prawdziwy problem, zostaw do recznej weryfikacji
+
+            statement = db.get(SourceStatement, fact.source_statement_id)
+            fact.status = "approved"
+            fact.review_reason = None
+            if statement is not None and statement.status in ("candidate", "pending_review"):
+                statement.status = "approved"
+                statement.review_reason = None
+
+            primary_link = db.query(FactEvidence).filter_by(fact_id=fact.id, role="primary").one_or_none()
+            evidence = db.get(Evidence, primary_link.evidence_id) if primary_link is not None else None
+            if evidence is not None:
+                evidence.evidence_status = "approved"
+
+            open_task = (
+                db.query(ReviewTask)
+                .filter_by(
+                    task_type="extraction_review",
+                    target_type="source_statement",
+                    target_id=statement.id,
+                    status="open",
+                )
+                .one_or_none()
+                if statement is not None
+                else None
+            )
+            if open_task is not None:
+                open_task.status = "resolved"
+                open_task.resolved_at = datetime.utcnow()
+
+            db.add(
+                Decision(
+                    task_id=open_task.id if open_task is not None else None,
+                    decision_type="auto_approve_fact_verified_number",
+                    payload_json={"fact_id": fact.id},
+                    decided_by="system",
+                    note="liczba+jednostka zweryfikowane deterministycznie - niezgodnosc cytatu (artefakt/parafraza) nie blokuje",
+                )
+            )
+            updated += 1
 
         db.commit()
         return updated

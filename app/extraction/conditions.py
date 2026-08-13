@@ -47,14 +47,22 @@ def resolve_conditions(db, workspace_id: int, statement: SourceStatement) -> Non
     mapped_items = []
     all_mapped = True
     for item in items:
-        value, mapped = _resolve_or_create_candidate(
+        value, mapped, dimension_code = _resolve_or_create_candidate(
             db, workspace_id, item["dimension"], item["raw_text"]
         )
         item = dict(item)
-        item["value"] = value.code
-        item["mapping_status"] = "mapped" if mapped else "unmapped"
-        if not mapped:
+        if value is None:
+            item["mapping_status"] = "unmapped"
             all_mapped = False
+        else:
+            # dimension_code jest juz oczyszczony z ewentualnego prefiksu
+            # "new:" - inaczej ten prefiks trwale zanieczyszczalby
+            # context_signature (patrz docs/plans).
+            item["dimension"] = dimension_code
+            item["value"] = value.code
+            item["mapping_status"] = "mapped" if mapped else "unmapped"
+            if not mapped:
+                all_mapped = False
         mapped_items.append(item)
 
     conditions["items"] = mapped_items
@@ -68,20 +76,34 @@ def resolve_conditions(db, workspace_id: int, statement: SourceStatement) -> Non
 
 def _resolve_or_create_candidate(
     db, workspace_id: int, dimension_hint: str, raw_text: str
-) -> tuple[ConditionValue, bool]:
-    dimension_code = dimension_hint.strip()[:64]
-    dimension = (
-        db.query(ConditionDimension).filter_by(workspace_id=workspace_id, code=dimension_code).one_or_none()
-    )
-    if dimension is None:
-        dimension = ConditionDimension(
-            workspace_id=workspace_id,
-            code=dimension_code,
-            label=dimension_hint.strip()[:255],
-            status="candidate",
+) -> tuple[ConditionValue | None, bool, str | None]:
+    hint = dimension_hint.strip()
+    if hint.startswith("new:"):
+        dimension_code = hint[len("new:") :].strip()[:64]
+        dimension = (
+            db.query(ConditionDimension).filter_by(workspace_id=workspace_id, code=dimension_code).one_or_none()
         )
-        db.add(dimension)
-        db.flush()
+        if dimension is None:
+            dimension = ConditionDimension(
+                workspace_id=workspace_id,
+                code=dimension_code,
+                label=dimension_code[:255],
+                status="candidate",
+            )
+            db.add(dimension)
+            db.flush()
+    else:
+        dimension_code = hint[:64]
+        dimension = (
+            db.query(ConditionDimension).filter_by(workspace_id=workspace_id, code=dimension_code).one_or_none()
+        )
+        if dimension is None:
+            # Brak dopasowania do znanego wymiaru i brak explicit "new:" -
+            # NIE tworzymy nowego ConditionDimension (to byla przyczyna
+            # dziesiatkow zduplikowanych/smieciowych wymiarow w slowniku,
+            # patrz docs/plans). Pozycja zostaje nierozwiazana, tak jak dzis
+            # nieznana WARTOSC - statement zostaje przy context_state=unknown.
+            return None, False, None
 
     normalized = raw_text.strip().lower()
 
@@ -92,13 +114,13 @@ def _resolve_or_create_candidate(
         .one_or_none()
     )
     if alias is not None:
-        return db.get(ConditionValue, alias.value_id), True
+        return db.get(ConditionValue, alias.value_id), True, dimension.code
 
     exact_value = (
         db.query(ConditionValue).filter_by(dimension_id=dimension.id, code=raw_text.strip()).one_or_none()
     )
     if exact_value is not None:
-        return exact_value, True
+        return exact_value, True, dimension.code
 
     candidate_code = _candidate_code(normalized)
     candidate_value = (
@@ -125,7 +147,7 @@ def _resolve_or_create_candidate(
         # niewidoczny dla zapytan w tej samej, jeszcze nie zacommitowanej
         # transakcji (nie wplywa na trwaly zapis, tylko na odczyt "w trakcie").
 
-    return candidate_value, False
+    return candidate_value, False, dimension.code
 
 
 def _candidate_code(normalized_text: str) -> str:

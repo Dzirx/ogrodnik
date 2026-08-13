@@ -25,6 +25,7 @@ from app.db.models import (
     SourceVersion,
     Subject,
 )
+from app.extraction.compare import effective_signature
 from app.extraction.conditions import resolve_conditions
 from app.extraction.context import build_context_bundle
 from app.extraction.llm import MODEL_NAME, PROMPT_VERSION, extract_statements
@@ -72,7 +73,7 @@ def extract_facts_for_version(source_version_id: int) -> None:
         ]
         known_dimensions = [
             {"code": d.code, "label": d.label}
-            for d in db.query(ConditionDimension).filter_by(workspace_id=workspace_id).all()
+            for d in db.query(ConditionDimension).filter_by(workspace_id=workspace_id, status="approved").all()
         ]
         default_subject = (
             db.query(Subject).filter_by(workspace_id=workspace_id, name="pomidor").one_or_none()
@@ -167,7 +168,19 @@ def _build_conditions_json(raw: dict) -> dict:
 
 def _persist_statement(db, block, raw: dict, number_candidates, run, default_subject, workspace_id) -> None:
     concept = _resolve_concept(db, raw.get("concept_code"), workspace_id)
-    ok, review_reason, offsets = validate_statement(raw, number_candidates, concept, block.text)
+    has_value = raw.get("number_candidate_index") is not None or bool(raw.get("value_text"))
+
+    if has_value:
+        ok, review_reason, offsets = validate_statement(raw, number_candidates, concept, block.text)
+    else:
+        # Zdania jakosciowe (bez liczby) nie przechodza scislej kontroli
+        # dokladnosci cytatu - decyzja produktowa: bledna liczba w materiale
+        # to inny rodzaj ryzyka niz nieco inaczej sformulowane zdanie opisowe
+        # (parafraza/uciecie przez AI). Auto-zatwierdzenie dzieje sie nizej,
+        # po resolve_conditions - do tego czasu nie wiadomo jeszcze, czy
+        # zgloszony warunek (jesli jakis) jest rozstrzygalny.
+        ok, review_reason, offsets = True, None, None
+
     start_offset, end_offset = offsets if offsets else (0, 0)
 
     evidence = Evidence(
@@ -200,7 +213,6 @@ def _persist_statement(db, block, raw: dict, number_candidates, run, default_sub
     db.add(statement)
     db.flush()
 
-    has_value = raw.get("number_candidate_index") is not None or bool(raw.get("value_text"))
     if concept is not None and has_value and raw["statement_kind"] != "irrelevant_or_administrative":
         fact = Fact(
             source_statement_id=statement.id,
@@ -217,6 +229,14 @@ def _persist_statement(db, block, raw: dict, number_candidates, run, default_sub
         db.add(FactEvidence(fact_id=fact.id, evidence_id=evidence.id, role="primary"))
 
     resolve_conditions(db, workspace_id, statement)
+
+    # Zdanie bez liczby, ktorego warunek jest juz rozstrzygalny (nie
+    # "unknown" - patrz effective_signature), przechodzi od razu do
+    # approved. Bez tego zostaloby przy "candidate" NA ZAWSZE - nie istnieje
+    # zadna inna sciezka do "approved" dla statementu bez powiazanego Fact.
+    if not has_value and effective_signature(statement) is not None:
+        statement.status = "approved"
+        evidence.evidence_status = "approved"
 
     if not ok:
         db.add(

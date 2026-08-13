@@ -72,3 +72,24 @@ def test_validate_statement_without_number_candidate_only_checks_quote():
     statement = {"evidence_quote": "opinia bez liczby", "number_candidate_index": None}
     ok, reason, offsets = validate_statement(statement, [], None, "to jest opinia bez liczby w tekscie")
     assert ok is True
+
+
+def test_validate_statement_accepts_number_match_even_when_quote_mismatches():
+    """Cytat sie nie zgadza z blokiem (np. artefakt PDF/parafraza AI), ale
+    liczba+jednostka sa deterministycznie zweryfikowane - to ma wystarczyc,
+    cytat nie blokuje. Patrz docs/plans."""
+    candidates = [NumberCandidate(index=0, raw="22-28", start=0, end=5, parsed={"type": "range", "min": 22.0, "max": 28.0, "unit": "degC"})]
+    statement = {"evidence_quote": "cytat ktory nie zgadza sie z blokiem", "number_candidate_index": 0}
+    ok, reason, offsets = validate_statement(statement, candidates, _concept("degC"), "zupelnie inny tekst bloku z 22-28 gdzies w srodku")
+    assert ok is True
+    assert reason is None
+
+
+def test_validate_statement_rejects_bad_number_even_when_quote_also_mismatches():
+    """Relaksacja cytatu nie idzie za daleko - jesli liczba/jednostka
+    faktycznie sie nie zgadza, statement i tak idzie do kolejki."""
+    candidates = [NumberCandidate(index=0, raw="2-3mm", start=0, end=5, parsed={"type": "range", "min": 2.0, "max": 3.0, "unit": "mm"})]
+    statement = {"evidence_quote": "cytat ktory nie zgadza sie z blokiem", "number_candidate_index": 0}
+    ok, reason, offsets = validate_statement(statement, candidates, _concept("degC"), "zupelnie inny tekst bloku")
+    assert ok is False
+    assert "jednostka" in reason

@@ -147,7 +147,11 @@ def test_very_long_raw_text_does_not_break_code_length_limit(workspace_with_dime
     assert len(_candidate_code(long_phrase.lower())) <= 64
 
 
-def test_missing_dimension_becomes_candidate_dimension(workspace_with_dimension):
+def test_unknown_dimension_without_new_prefix_is_ignored_not_created(workspace_with_dimension):
+    """Fraza wskazujaca na nieznany wymiar, ale BEZ explicit prefiksu "new:",
+    nie tworzy nowego ConditionDimension - to byla przyczyna dziesiatkow
+    zduplikowanych/smieciowych wymiarow w slowniku (patrz docs/plans). Pozycja
+    zostaje nierozwiazana, statement zostaje przy context_state=unknown."""
     db, workspace_id, dimension_id, value_id = workspace_with_dimension
     statement = _make_statement(
         db, workspace_id,
@@ -155,8 +159,32 @@ def test_missing_dimension_becomes_candidate_dimension(workspace_with_dimension)
     )
     resolve_conditions(db, workspace_id, statement)
 
-    new_dim = db.query(ConditionDimension).filter_by(workspace_id=workspace_id, code="unknown_dimension_xyz").one()
+    assert db.query(ConditionDimension).filter_by(workspace_id=workspace_id, code="unknown_dimension_xyz").one_or_none() is None
+    assert statement.conditions_json["context_state"] == "unknown"
+    assert statement.conditions_json["items"][0]["mapping_status"] == "unmapped"
+
+
+def test_new_prefix_creates_candidate_dimension(workspace_with_dimension):
+    """Explicit "new:" (analogicznie do concept_code) to JEDYNA droga do
+    utworzenia nowego ConditionDimension - dalej dziala normalna sciezka
+    candidate value + review_task, tak jak dla znanego wymiaru."""
+    db, workspace_id, dimension_id, value_id = workspace_with_dimension
+    statement = _make_statement(
+        db, workspace_id,
+        {"context_state": "unknown", "items": [{"dimension": "new:choroba_grzybowa", "value": None, "raw_text": "podczas wilgotnej pogody", "mapping_status": "unmapped"}]},
+    )
+    resolve_conditions(db, workspace_id, statement)
+
+    new_dim = db.query(ConditionDimension).filter_by(workspace_id=workspace_id, code="choroba_grzybowa").one()
     assert new_dim.status == "candidate"
+    # item["dimension"] jest oczyszczony z prefiksu "new:" - inaczej ten
+    # prefiks trwale zanieczyszczalby context_signature (patrz docs/plans).
+    assert statement.conditions_json["items"][0]["dimension"] == "choroba_grzybowa"
+    assert statement.conditions_json["context_state"] == "unknown"  # nowa wartosc = kandydat, nie mapped
+
+    candidate = db.query(ConditionValue).filter_by(dimension_id=new_dim.id).one()
+    task = db.query(ReviewTask).filter_by(target_type="condition_value", target_id=candidate.id).one()
+    assert task.status == "open"
 
     _delete_review_tasks_for_dimension(db, new_dim.id)
     db.query(ConditionValue).filter_by(dimension_id=new_dim.id).delete()

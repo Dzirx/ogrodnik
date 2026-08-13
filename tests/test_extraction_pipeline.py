@@ -8,6 +8,9 @@ import pytest
 from app.db.base import SessionLocal
 from app.db.models import (
     Concept,
+    ConditionAlias,
+    ConditionDimension,
+    ConditionValue,
     DocumentSection,
     Evidence,
     Fact,
@@ -74,6 +77,18 @@ def scenario():
     db.query(SourceVersion).filter_by(id=version.id).delete()
     db.query(Source).filter_by(id=source.id).delete()
     db.query(Concept).filter_by(workspace_id=ws.id).delete()  # w tym ew. "new:" propozycje z testu
+
+    # resolve_conditions (wolane wewnatrz _persist_statement) moze przy
+    # nieznanej fraz warunku dopisac ConditionDimension/ConditionValue +
+    # ReviewTask(condition_review) powiazane z workspace - bez tego czyszczenia
+    # kolejny test tworzacy ten sam workspace name dostalby UniqueViolation.
+    dim_ids = [d.id for d in db.query(ConditionDimension).filter_by(workspace_id=ws.id).all()]
+    value_ids = [v.id for v in db.query(ConditionValue).filter(ConditionValue.dimension_id.in_(dim_ids)).all()]
+    db.query(ReviewTask).filter(ReviewTask.target_type == "condition_value", ReviewTask.target_id.in_(value_ids)).delete(synchronize_session=False)
+    db.query(ConditionAlias).filter(ConditionAlias.dimension_id.in_(dim_ids)).delete(synchronize_session=False)
+    db.query(ConditionValue).filter(ConditionValue.id.in_(value_ids)).delete(synchronize_session=False)
+    db.query(ConditionDimension).filter(ConditionDimension.id.in_(dim_ids)).delete(synchronize_session=False)
+
     db.query(Subject).filter_by(id=subject.id).delete()
     db.query(Workspace).filter_by(id=ws.id).delete()
     db.commit()
@@ -109,7 +124,43 @@ def test_process_block_persists_statement_and_fact_from_valid_llm_response(scena
     assert fact.original_value_json == {"type": "range", "min": 6.0, "max": 6.5, "unit": "pH"}
 
 
-def test_process_block_with_bad_quote_creates_pending_review_and_task(scenario, monkeypatch):
+def test_process_block_with_bad_quote_and_no_number_creates_pending_review_and_task(scenario, monkeypatch):
+    """Fakt BEZ liczby (value_text) nie ma deterministycznego zastepnika dla
+    kontroli cytatu - dla niego cytat zostaje jedyna linia obrony, bez zmian
+    (patrz docs/plans). Kontrastuje z testem nizej, gdzie fakt Z LICZBA
+    przechodzi mimo niezgodnego cytatu."""
+    db, workspace_id, subject, block, run = scenario
+    fake_response = {
+        "statements": [
+            {
+                "statement_kind": "descriptive_fact",
+                "subject_text": "pomidor",
+                "concept_code": "ph",
+                "number_candidate_index": None,
+                "value_text": "wartosc opisowa",
+                "conditions_raw": [],
+                "assertion_mode": "is",
+                "evidence_quote": "cos czego w tym bloku nie ma",
+            }
+        ]
+    }
+    monkeypatch.setattr(pipeline_module, "extract_statements", MagicMock(return_value=fake_response))
+
+    pipeline_module.process_block(db, block, run, known_concepts=[], known_dimensions=[], default_subject=subject, workspace_id=workspace_id)
+
+    statement = db.query(SourceStatement).filter_by(source_version_id=block.section.source_version_id).one()
+    assert statement.status == "pending_review"
+    assert statement.review_reason is not None
+
+    task = db.query(ReviewTask).filter_by(task_type="extraction_review", target_id=statement.id).one()
+    assert task.status == "open"
+
+
+def test_process_block_with_bad_quote_but_valid_number_is_approved(scenario, monkeypatch):
+    """Fakt Z LICZBA nie jest juz blokowany przez niezgodny cytat (artefakt
+    PDF/parafraza AI) - number_candidate_index=0 realnie istnieje w bloku
+    (pH 6,0-6,5) i concept "ph" nie ma canonical_unit, wiec nic nie blokuje.
+    Patrz docs/plans - to jest kluczowa zmiana zachowania tej sesji."""
     db, workspace_id, subject, block, run = scenario
     fake_response = {
         "statements": [
@@ -130,11 +181,12 @@ def test_process_block_with_bad_quote_creates_pending_review_and_task(scenario, 
     pipeline_module.process_block(db, block, run, known_concepts=[], known_dimensions=[], default_subject=subject, workspace_id=workspace_id)
 
     statement = db.query(SourceStatement).filter_by(source_version_id=block.section.source_version_id).one()
-    assert statement.status == "pending_review"
-    assert statement.review_reason is not None
+    assert statement.status == "candidate"
+    assert statement.review_reason is None
+    assert db.query(ReviewTask).filter_by(target_type="source_statement", target_id=statement.id).count() == 0
 
-    task = db.query(ReviewTask).filter_by(task_type="extraction_review", target_id=statement.id).one()
-    assert task.status == "open"
+    fact = db.query(Fact).filter_by(source_statement_id=statement.id).one()
+    assert fact.status == "candidate"
 
 
 def test_process_block_proposes_new_concept_as_candidate(scenario, monkeypatch):
@@ -183,6 +235,68 @@ def test_irrelevant_statement_creates_no_fact(scenario, monkeypatch):
 
     statement = db.query(SourceStatement).filter_by(source_version_id=block.section.source_version_id).one()
     assert db.query(Fact).filter_by(source_statement_id=statement.id).count() == 0
+
+
+def test_qualitative_statement_with_bad_quote_is_approved_without_review(scenario, monkeypatch):
+    """Zdanie bez liczby, ktorego cytat NIE zgadza sie z blokiem (symulacja
+    parafrazy/artefaktu AI), przechodzi od razu do approved - decyzja
+    produktowa: bledna liczba to inny rodzaj ryzyka niz nieco inaczej
+    sformulowane zdanie opisowe. Patrz docs/plans."""
+    db, workspace_id, subject, block, run = scenario
+    fake_response = {
+        "statements": [
+            {
+                "statement_kind": "descriptive_fact",
+                "subject_text": "pomidor",
+                "concept_code": None,
+                "number_candidate_index": None,
+                "value_text": None,
+                "conditions_raw": [],
+                "assertion_mode": "is",
+                "evidence_quote": "cos czego w tym bloku nie ma",
+            }
+        ]
+    }
+    monkeypatch.setattr(pipeline_module, "extract_statements", MagicMock(return_value=fake_response))
+
+    pipeline_module.process_block(db, block, run, known_concepts=[], known_dimensions=[], default_subject=subject, workspace_id=workspace_id)
+
+    statement = db.query(SourceStatement).filter_by(source_version_id=block.section.source_version_id).one()
+    assert statement.status == "approved"
+    evidence = db.get(Evidence, statement.evidence_id)
+    assert evidence.evidence_status == "approved"
+    assert db.query(ReviewTask).filter_by(target_type="source_statement", target_id=statement.id).count() == 0
+
+
+def test_qualitative_statement_with_unresolved_condition_stays_candidate(scenario, monkeypatch):
+    """Zdanie bez liczby, ale z warunkiem, ktory nie da sie zmapowac na
+    slownik (context_state="unknown" po resolve_conditions), NIE jest
+    auto-zatwierdzane - czeka na condition_review, tak jak Facts. Test na
+    poprawke znalezioną podczas niezaleznej weryfikacji planu."""
+    db, workspace_id, subject, block, run = scenario
+    fake_response = {
+        "statements": [
+            {
+                "statement_kind": "descriptive_fact",
+                "subject_text": "pomidor",
+                "concept_code": None,
+                "number_candidate_index": None,
+                "value_text": None,
+                "conditions_raw": [
+                    {"dimension_hint": "growing_system", "value_text": "pod zupelnie nowa nieznana fraza warunku"}
+                ],
+                "assertion_mode": "is",
+                "evidence_quote": "Optymalne podłoże ma pH 6,0-6,5.",
+            }
+        ]
+    }
+    monkeypatch.setattr(pipeline_module, "extract_statements", MagicMock(return_value=fake_response))
+
+    pipeline_module.process_block(db, block, run, known_concepts=[], known_dimensions=[], default_subject=subject, workspace_id=workspace_id)
+
+    statement = db.query(SourceStatement).filter_by(source_version_id=block.section.source_version_id).one()
+    assert statement.conditions_json["context_state"] == "unknown"
+    assert statement.status == "candidate"
 
 
 @pytest.mark.parametrize(

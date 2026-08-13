@@ -13,7 +13,7 @@ from app.extraction.numbers import NumberCandidate
 _UNIT_EQUIVALENTS = {"°C": "degc", "degC": "degc"}
 
 
-def _normalize_unit(unit: str | None) -> str | None:
+def normalize_unit(unit: str | None) -> str | None:
     if unit is None:
         return None
     return _UNIT_EQUIVALENTS.get(unit, unit.lower())
@@ -38,24 +38,36 @@ def validate_statement(
     concept,
     current_text: str,
 ) -> tuple[bool, str | None, tuple[int, int] | None]:
-    """Zwraca (ok, review_reason, quote_offsets_w_current_text)."""
+    """Zwraca (ok, review_reason, quote_offsets_w_current_text).
+
+    Cytat NIE blokuje zatwierdzenia, gdy statement wskazuje na liczbe
+    (number_candidate_index) - liczba+jednostka sa juz sprawdzane
+    deterministycznie (number_candidates pochodzi z regexu na tekscie
+    bloku, niezaleznie od AI), a to jest ostatnia linia obrony przed
+    zla liczba w materiale, nie zgodnosc calego cytatu (podatna na
+    artefakty PDF/parafraze AI, patrz docs/plans). Dla faktow BEZ liczby
+    (value_text, np. "podloze"=ziemia ogrodowa) nie istnieje analogiczne
+    sprawdzenie - dla nich cytat zostaje jedyna linia obrony, bez zmian.
+    """
     offsets = find_quote_offsets(statement["evidence_quote"], current_text)
-    if offsets is None:
-        return False, "evidence_quote nie jest cytatem z biezacego bloku", None
 
     idx = statement.get("number_candidate_index")
-    if idx is not None:
-        matching = next((c for c in number_candidates if c.index == idx), None)
-        if matching is None:
-            return False, f"number_candidate_index={idx} nie istnieje na liscie kandydatow", offsets
+    if idx is None:
+        if offsets is None:
+            return False, "evidence_quote nie jest cytatem z biezacego bloku", None
+        return True, None, offsets
 
-        if concept is not None and concept.canonical_unit is not None:
-            candidate_unit = matching.parsed.get("unit")
-            if _normalize_unit(candidate_unit) != _normalize_unit(concept.canonical_unit):
-                return (
-                    False,
-                    f"jednostka kandydata '{candidate_unit}' != jednostka koncepcji '{concept.canonical_unit}'",
-                    offsets,
-                )
+    matching = next((c for c in number_candidates if c.index == idx), None)
+    if matching is None:
+        return False, f"number_candidate_index={idx} nie istnieje na liscie kandydatow", offsets
+
+    if concept is not None and concept.canonical_unit is not None:
+        candidate_unit = matching.parsed.get("unit")
+        if normalize_unit(candidate_unit) != normalize_unit(concept.canonical_unit):
+            return (
+                False,
+                f"jednostka kandydata '{candidate_unit}' != jednostka koncepcji '{concept.canonical_unit}'",
+                offsets,
+            )
 
     return True, None, offsets

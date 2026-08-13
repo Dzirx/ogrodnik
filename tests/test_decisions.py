@@ -21,7 +21,14 @@ from app.db.models import (
     Subject,
     Workspace,
 )
-from app.extraction.decisions import approve_fact, backfill_evidence_status, decide, list_review_tasks
+from app.extraction.decisions import (
+    approve_fact,
+    auto_approve_facts_with_verified_number,
+    auto_approve_qualitative_statements,
+    backfill_evidence_status,
+    decide,
+    list_review_tasks,
+)
 
 
 @pytest.fixture
@@ -79,6 +86,7 @@ def workspace():
     db.query(SourceBlock).filter(SourceBlock.id.in_(block_ids)).delete(synchronize_session=False)
     db.query(SourceVersion).filter(SourceVersion.id.in_(version_ids)).delete(synchronize_session=False)
     db.query(Source).filter_by(workspace_id=ws.id).delete()
+    db.query(Concept).filter_by(workspace_id=ws.id).delete(synchronize_session=False)  # Fact usuniety wyzej, bezpiecznie
     db.query(Workspace).filter_by(id=ws.id).delete()
     db.commit()
     db.close()
@@ -277,6 +285,171 @@ def test_list_review_tasks_filters_by_type_and_status(workspace):
     assert not any(t["id"] == task.id for t in open_tasks_after)
     resolved_tasks = list_review_tasks(task_type="extraction_review", status="resolved", limit=100_000)
     assert any(t["id"] == task.id for t in resolved_tasks)
+
+
+def _make_qualitative_statement(db, workspace_id, text, context_state, status="pending_review", with_open_task=True):
+    """Statement bez liczby w cytacie i BEZ powiazanego Fact - w produkcji
+    taki nigdy nie ma Fact, dlatego nie reuzywamy _make_source_statement_with_fact
+    (ktory ma zahardkodowany text="tekst" i zawsze tworzy Fact)."""
+    source = Source(workspace_id=workspace_id, kind="pdf_book", title="T", source_role="poradnik", rights_status="confirmed")
+    db.add(source)
+    db.commit()
+    version = SourceVersion(source_id=source.id, sha256="x", object_key="unused")
+    db.add(version)
+    db.commit()
+    block = SourceBlock(section_id=None, sequence_no=0, block_type="paragraph", text=text, heading_path_json=[])
+    db.add(block)
+    db.commit()
+    evidence = Evidence(source_block_id=block.id, quote_text=text, start_offset=0, end_offset=0, locator_json={}, evidence_status="draft")
+    db.add(evidence)
+    db.commit()
+    statement = SourceStatement(
+        source_version_id=version.id, statement_kind="descriptive_fact", assertion_mode="is",
+        text=text, evidence_id=evidence.id, conditions_json={"context_state": context_state, "items": []},
+        status=status,
+    )
+    db.add(statement)
+    db.commit()
+    task = None
+    if with_open_task:
+        task = ReviewTask(task_type="extraction_review", target_type="source_statement", target_id=statement.id, question_json={"reason": "test"})
+        db.add(task)
+        db.commit()
+    return statement, task
+
+
+def test_auto_approve_qualitative_statements_approves_statement_without_digit(workspace):
+    db, workspace_id = workspace
+    statement, task = _make_qualitative_statement(db, workspace_id, "Nieco starsze rosliny potrzebuja wiecej skladnikow", "not_stated")
+
+    updated = auto_approve_qualitative_statements()
+
+    assert updated >= 1
+    db.refresh(statement)
+    db.refresh(task)
+    assert statement.status == "approved"
+    assert statement.review_reason is None
+    assert task.status == "resolved"
+    evidence = db.get(Evidence, statement.evidence_id)
+    assert evidence.evidence_status == "approved"
+    decision = db.query(Decision).filter_by(task_id=task.id).one()
+    assert decision.decision_type == "auto_approve_qualitative_statement"
+
+
+def test_auto_approve_qualitative_statements_skips_unresolved_condition(workspace):
+    db, workspace_id = workspace
+    statement, task = _make_qualitative_statement(db, workspace_id, "Zalecane pod pewnym nieznanym warunkiem", "unknown")
+
+    auto_approve_qualitative_statements()
+
+    db.refresh(statement)
+    db.refresh(task)
+    assert statement.status == "pending_review"
+    assert task.status == "open"
+
+
+def test_auto_approve_qualitative_statements_skips_statement_with_digit(workspace):
+    db, workspace_id = workspace
+    statement, task = _make_qualitative_statement(db, workspace_id, "Optymalne podloze ma pH 6,0-6,5.", "not_stated")
+
+    auto_approve_qualitative_statements()
+
+    db.refresh(statement)
+    db.refresh(task)
+    assert statement.status == "pending_review"
+    assert task.status == "open"
+
+
+def _make_numeric_fact(db, workspace_id, value_json, canonical_unit, status="pending_review"):
+    """Fakt Z LICZBA (original_value_json typu scalar/range/ratio), z
+    powiazanym Concept (do sprawdzenia jednostki) i otwartym ReviewTask -
+    inaczej niz _make_source_statement_with_fact, ktory ma zahardkodowany
+    original_value_json bez mozliwosci ustawienia jednostki/typu do testu."""
+    concept = Concept(workspace_id=workspace_id, code="test_numeric_concept", label="Test", data_type="numeric", canonical_unit=canonical_unit, status="approved")
+    db.add(concept)
+    db.commit()
+    source = Source(workspace_id=workspace_id, kind="pdf_book", title="T", source_role="poradnik", rights_status="confirmed")
+    db.add(source)
+    db.commit()
+    version = SourceVersion(source_id=source.id, sha256="x", object_key="unused")
+    db.add(version)
+    db.commit()
+    block = SourceBlock(section_id=None, sequence_no=0, block_type="paragraph", text="tekst", heading_path_json=[])
+    db.add(block)
+    db.commit()
+    evidence = Evidence(source_block_id=block.id, quote_text="cytat ktory nie zgadza sie z blokiem", start_offset=0, end_offset=0, locator_json={}, evidence_status="draft")
+    db.add(evidence)
+    db.commit()
+    statement = SourceStatement(
+        source_version_id=version.id, statement_kind="descriptive_fact", assertion_mode="is",
+        text="cytat ktory nie zgadza sie z blokiem", evidence_id=evidence.id,
+        conditions_json={"context_state": "not_stated", "items": []}, status=status,
+        review_reason="evidence_quote nie jest cytatem z biezacego bloku",
+    )
+    db.add(statement)
+    db.commit()
+    fact = Fact(
+        source_statement_id=statement.id, concept_id=concept.id, original_value_json=value_json,
+        conditions_json={"context_state": "not_stated", "items": []}, status=status,
+        review_reason="evidence_quote nie jest cytatem z biezacego bloku",
+    )
+    db.add(fact)
+    db.commit()
+    db.add(FactEvidence(fact_id=fact.id, evidence_id=evidence.id, role="primary"))
+    db.commit()
+    task = ReviewTask(task_type="extraction_review", target_type="source_statement", target_id=statement.id, question_json={"reason": "test"})
+    db.add(task)
+    db.commit()
+    return statement, fact, task
+
+
+def test_auto_approve_facts_with_verified_number_approves_matching_unit(workspace):
+    db, workspace_id = workspace
+    statement, fact, task = _make_numeric_fact(
+        db, workspace_id, {"type": "range", "min": 22.0, "max": 28.0, "unit": "degC"}, canonical_unit="degC",
+    )
+
+    updated = auto_approve_facts_with_verified_number()
+
+    assert updated >= 1
+    db.refresh(statement)
+    db.refresh(fact)
+    db.refresh(task)
+    assert statement.status == "approved"
+    assert fact.status == "approved"
+    assert task.status == "resolved"
+    evidence = db.get(Evidence, statement.evidence_id)
+    assert evidence.evidence_status == "approved"
+    decision = db.query(Decision).filter_by(task_id=task.id).one()
+    assert decision.decision_type == "auto_approve_fact_verified_number"
+
+
+def test_auto_approve_facts_with_verified_number_skips_unit_mismatch(workspace):
+    db, workspace_id = workspace
+    statement, fact, task = _make_numeric_fact(
+        db, workspace_id, {"type": "range", "min": 2.0, "max": 3.0, "unit": "mm"}, canonical_unit="degC",
+    )
+
+    auto_approve_facts_with_verified_number()
+
+    db.refresh(statement)
+    db.refresh(fact)
+    assert statement.status == "pending_review"
+    assert fact.status == "pending_review"
+
+
+def test_auto_approve_facts_with_verified_number_skips_text_value(workspace):
+    db, workspace_id = workspace
+    statement, fact, task = _make_numeric_fact(
+        db, workspace_id, {"type": "text", "value": "ziemia ogrodowa"}, canonical_unit=None,
+    )
+
+    auto_approve_facts_with_verified_number()
+
+    db.refresh(statement)
+    db.refresh(fact)
+    assert statement.status == "pending_review"
+    assert fact.status == "pending_review"
 
 
 @pytest.fixture

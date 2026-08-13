@@ -11,7 +11,7 @@ from openai import OpenAI
 from app.config import settings
 from app.extraction.numbers import NumberCandidate
 
-PROMPT_VERSION = "b3-v1"
+PROMPT_VERSION = "b3-v2"
 MODEL_NAME = "gpt-4o-mini"
 
 STATEMENT_KINDS = [
@@ -91,7 +91,9 @@ Zasady:
 - Jesli current_text nie zawiera zadnego istotnego twierdzenia (dane administracyjne, spis treasci, goly naglowek), zwroc puste statements albo jeden wpis statement_kind=irrelevant_or_administrative.
 - concept_code ustawiaj TYLKO gdy twierdzenie opisuje mierzalna, porownywalna wielkosc (roslina + pojecie + wartosc + warunek) - czyli cos co mogloby wystapic w wielu zrodlach z rozna wartoscia i miec sens porownania (np. temperatura, pH, odstep, termin, czas trwania). Jesli to instrukcja krok-po-kroku, nazwa metody/preparatu, obserwacja bez wartosci albo szczegol proceduralny bez sensownego porownania - zwroc concept_code=null (statement i tak zostanie zapisany, po prostu bez fact).
 - uzyj istniejacego kodu z known_concepts TYLKO jesli znaczenie jest precyzyjnie takie samo (np. "temperatura_kielkowania" to temperatura kielkowania NASION, nie temperatura wzrostu rozsady czy powietrza w innej fazie) - w razie niepewności zaproponuj nowy kod jako "new:krotka_etykieta" zamiast naciagac na podobny istniejacy. Nowy kod zawsze pisz po polsku, bez diakrytykow, snake_case.
-- conditions_raw: surowe frazy warunkow dokladnie tak jak w tekscie (np. "pod oslonami") - nie mapuj ich samodzielnie na kody, to robi kolejny etap.
+- conditions_raw opisuje WYLACZNIE stabilna, powtarzalna kategorie warunku, pod jakim twierdzenie jest prawdziwe (np. system uprawy: w gruncie/pod oslonami/w pojemniku; typ podloza; wczesnosc odmiany) - NIE pogode, NIE czynnosc/instrukcje, NIE nazwe produktu/preparatu, NIE obserwacje czy pojedyncze zdanie z czasownikiem. Jesli fraza nie opisuje takiej kategorii - nie dodawaj jej do conditions_raw wcale (statement i tak zostanie zapisany, po prostu bez warunku). Zle przyklady (NIE wypisuj jako conditions_raw): "przy sprzyjajacej pogodzie" (pogoda, nie kategoria uprawy), "Agristar 250 SC" (nazwa preparatu), "wapnowanie" (czynnosc), pelne zdanie z czasownikiem.
+- dimension_hint: jesli chocby jeden kod z known_condition_dimensions (pole "code", nie "label") semantycznie odpowiada tej frazie, uzyj go DOKLADNIE - nigdy nie wymyslaj innego zapisu (inna wielkosc liter, spacja/underscore, tlumaczenie) dla juz istniejacego wymiaru. Jesli naprawde zaden nie pasuje, uzyj "new:krotka_etykieta_snake_case" (analogicznie do concept_code) - w kazdym innym przypadku (fraza nie zgadza sie z zadnym znanym kodem i nie ma prefiksu "new:") ta pozycja zostanie zignorowana przez kod, wiec lepiej jej nie zwracac niz zgadywac.
+- value_text w conditions_raw ma byc krotka fraza nazywajaca wartosc (2-4 slowa, np. "w gruncie", "na welnie mineralnej") - nigdy pelne zdanie ani nazwa wlasna produktu/preparatu.
 - Jeden blok tekstu moze zawierac kilka odrebnych twierdzen - zwroc wszystkie jako osobne elementy statements.
 """
 
