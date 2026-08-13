@@ -37,6 +37,7 @@ from app.ingest.storage import download_bytes
 TASK_TYPE_LABELS = {
     "extraction_review": "Wyciągnięty fakt",
     "condition_review": "Nowy warunek",
+    "concept_review": "Nowe pojęcie",
     "conflict_review": "Konflikt wartości",
 }
 
@@ -180,7 +181,7 @@ def review_tasks_list(
     total_pages = max(1, -(-total_count // REVIEW_TASKS_PAGE_SIZE))  # ceil division
     page = max(1, min(page, total_pages))
     tasks = (
-        query.order_by(ReviewTask.id)
+        query.order_by(ReviewTask.priority.desc(), ReviewTask.id)
         .offset((page - 1) * REVIEW_TASKS_PAGE_SIZE)
         .limit(REVIEW_TASKS_PAGE_SIZE)
         .all()
@@ -285,6 +286,7 @@ def _fact_display(db: Session, fact: Fact) -> dict:
     primary_link = db.query(FactEvidence).filter_by(fact_id=fact.id, role="primary").one_or_none()
     source_label = "nieznane źródło"
     page_url = None
+    quote = None
     if primary_link:
         evidence = db.get(Evidence, primary_link.evidence_id)
         if evidence:
@@ -292,12 +294,14 @@ def _fact_display(db: Session, fact: Fact) -> dict:
             parts = [p for p in [ctx.get("source_title"), ctx.get("locator")] if p]
             source_label = ", ".join(parts) if parts else source_label
             page_url = ctx.get("page_url")
+            quote = ctx.get("quote")
     return {
         "id": fact.id,
         "value_str": format_value(fact.original_value_json, fact.original_value_text),
         "condition_str": _condition_summary(fact.conditions_json),
         "source_label": source_label,
         "page_url": page_url,
+        "quote": quote,
     }
 
 
@@ -406,6 +410,34 @@ def _describe_task(
                 target = db.get(ConditionValue, alias.value_id) if alias else None
                 base["outcome"] = (
                     f"Scalono z już znanym warunkiem: „{target.label}”." if target else "Scalono z już znanym warunkiem."
+                )
+        return base
+
+    if task.task_type == "concept_review":
+        concept = db.get(Concept, task.target_id)
+        label = concept.label if concept else task.question_json.get("label", "?")
+        base["headline"] = f"AI zaproponowało nowe pojęcie słownikowe: „{label}”"
+        if concept is not None:
+            fact_count = db.query(Fact).filter_by(concept_id=concept.id).count()
+            base["occurrence_count"] = fact_count
+            base["note"] = (
+                f"Typ danych: {concept.data_type} — pokazano 5 z {fact_count} przypisanych faktów"
+                if fact_count > 5
+                else f"Typ danych: {concept.data_type}"
+            )
+            base["facts"] = [
+                _fact_display(db, f)
+                for f in db.query(Fact).filter_by(concept_id=concept.id).order_by(Fact.id).limit(5).all()
+            ]
+        if decision is not None:
+            if decision.decision_type == "reject_concept":
+                base["outcome"] = "Odrzucono — uznano, że to nie jest mierzalna wielkość."
+            elif decision.decision_type in ("approve_concept", "approve_concept_via_merge"):
+                base["outcome"] = "Zatwierdzono jako nowe, samodzielne pojęcie."
+            elif decision.decision_type == "merge_concept_alias":
+                target = db.get(Concept, decision.payload_json.get("target_concept_id"))
+                base["outcome"] = (
+                    f"Scalono z już znanym pojęciem: „{target.label}”." if target else "Scalono z już znanym pojęciem."
                 )
         return base
 

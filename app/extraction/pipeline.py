@@ -13,6 +13,7 @@ from datetime import datetime
 from app.db.base import SessionLocal
 from app.db.models import (
     Concept,
+    ConceptAlias,
     ConditionDimension,
     DocumentSection,
     Evidence,
@@ -69,7 +70,7 @@ def extract_facts_for_version(source_version_id: int) -> None:
 
         known_concepts = [
             {"code": c.code, "label": c.label}
-            for c in db.query(Concept).filter_by(workspace_id=workspace_id).all()
+            for c in db.query(Concept).filter_by(workspace_id=workspace_id, status="approved").all()
         ]
         known_dimensions = [
             {"code": d.code, "label": d.label}
@@ -123,18 +124,46 @@ def process_block(db, block, run, known_concepts, known_dimensions, default_subj
 def _resolve_concept(db, concept_code: str | None, workspace_id: int) -> Concept | None:
     if not concept_code:
         return None
-    if concept_code.startswith("new:"):
-        label = concept_code[len("new:") :].strip() or concept_code
-        existing = db.query(Concept).filter_by(workspace_id=workspace_id, code=label).one_or_none()
-        if existing:
-            return existing
-        concept = Concept(
-            workspace_id=workspace_id, code=label, label=label, data_type="text", status="candidate"
+    if not concept_code.startswith("new:"):
+        return db.query(Concept).filter_by(workspace_id=workspace_id, code=concept_code).one_or_none()
+
+    label = concept_code[len("new:") :].strip() or concept_code
+    normalized = label.strip().lower()
+
+    # 1) alias juz potwierdzony przez redaktora (aktywacja ConceptAlias -
+    #    mirror ConditionAlias.ilike() w conditions.py).
+    alias = (
+        db.query(ConceptAlias)
+        .join(Concept, Concept.id == ConceptAlias.concept_id)
+        .filter(Concept.workspace_id == workspace_id, ConceptAlias.scope == "workspace")
+        .filter(ConceptAlias.alias_text.ilike(normalized))
+        .one_or_none()
+    )
+    if alias is not None:
+        return db.get(Concept, alias.concept_id)
+
+    # 2) dokladny kod juz istnieje (stara sciezka "existing").
+    existing = db.query(Concept).filter_by(workspace_id=workspace_id, code=label[:64]).one_or_none()
+    if existing:
+        return existing
+
+    # 3) naprawde nowy - candidate + ReviewTask. Bez tego (jak dotad) koncept
+    # nigdy nie mial zadnej sciezki do "approved" - patrz docs/plans.
+    concept = Concept(
+        workspace_id=workspace_id, code=label[:64], label=label[:255], data_type="text", status="candidate"
+    )
+    db.add(concept)
+    db.flush()
+    db.add(
+        ReviewTask(
+            task_type="concept_review",
+            target_type="concept",
+            target_id=concept.id,
+            question_json={"label": concept.label},
         )
-        db.add(concept)
-        db.flush()
-        return concept
-    return db.query(Concept).filter_by(workspace_id=workspace_id, code=concept_code).one_or_none()
+    )
+    db.flush()  # sesja autoflush=False - jak przy ReviewTask dla condition_review
+    return concept
 
 
 def _build_value_json(raw: dict, number_candidates: list[NumberCandidate]) -> dict:

@@ -77,10 +77,11 @@
 
   {% if t.facts %}
   <table border="1" cellpadding="6" cellspacing="0">
-    <tr><th>Wartość</th><th>Warunek</th><th>Źródło</th></tr>
+    <tr><th>Wartość</th><th>Cytat ze źródła</th><th>Warunek</th><th>Źródło</th></tr>
     {% for f in t.facts %}
     <tr>
       <td>{{ f.value_str }}</td>
+      <td>{% if f.quote %}„{{ f.quote }}”{% else %}<em>brak cytatu</em>{% endif %}</td>
       <td>{{ f.condition_str }}</td>
       <td>{% if f.page_url %}<a href="{{ f.page_url }}">{{ f.source_label }}</a>{% else %}{{ f.source_label }}{% endif %}</td>
     </tr>
@@ -117,6 +118,26 @@
       <input type="hidden" name="status" value="{{ status }}">
       <input type="hidden" name="task_type" value="{{ task_type or '' }}">
       <button type="submit">To nie jest warunek — odrzuć</button>
+    </form>
+  {% elif t.task_type == "concept_review" %}
+    <form method="post" action="/review-tasks/{{ t.id }}/decide" style="display:inline">
+      <input type="hidden" name="action" value="approve">
+      <input type="hidden" name="status" value="{{ status }}">
+      <input type="hidden" name="task_type" value="{{ task_type or '' }}">
+      <input type="text" name="merge_into" placeholder="albo wpisz kod istniejącego, żeby scalić" size="24">
+      <select name="concept_data_type">
+        <option value="">(nie zmieniaj typu danych)</option>
+        <option value="numeric">liczbowe</option>
+        <option value="text">tekstowe</option>
+        <option value="categorical">kategoryczne</option>
+      </select>
+      <button type="submit">Zatwierdź jako nowe / scal</button>
+    </form>
+    <form method="post" action="/review-tasks/{{ t.id }}/decide" style="display:inline">
+      <input type="hidden" name="action" value="reject">
+      <input type="hidden" name="status" value="{{ status }}">
+      <input type="hidden" name="task_type" value="{{ task_type or '' }}">
+      <button type="submit">To nie jest mierzalna wielkość — odrzuć</button>
     </form>
   {% elif t.task_type == "conflict_review" %}
     <form method="post" action="/review-tasks/{{ t.id }}/decide" style="display:inline">

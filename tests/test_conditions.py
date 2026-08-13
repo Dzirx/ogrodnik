@@ -5,7 +5,6 @@ from app.db.models import (
     ConditionAlias,
     ConditionDimension,
     ConditionValue,
-    Decision,
     Fact,
     ReviewTask,
     Source,
@@ -59,7 +58,11 @@ def workspace_with_dimension():
     db.query(SourceStatement).filter(SourceStatement.id.in_(statement_ids)).delete(synchronize_session=False)
     db.query(SourceVersion).filter(SourceVersion.id.in_(version_ids)).delete(synchronize_session=False)
     db.query(Source).filter_by(workspace_id=workspace.id).delete()
-    db.query(Decision).delete()
+    # BYLO: db.query(Decision).delete() - globalne, bez filtra, wymazywalo
+    # CALA tabele decisions (w tym prawdziwe decyzje redaktora i wpisy z
+    # migracji auto_approve_*) przy KAZDYM uruchomieniu tego testu, mimo ze
+    # zaden test w tym pliku nigdy nie woła decide() i nigdy nie tworzy
+    # wlasnego wiersza Decision - usuniete, nic tu do wyczyszczenia.
     db.query(ConditionAlias).filter_by(dimension_id=dimension.id).delete()
     db.query(ConditionValue).filter_by(dimension_id=dimension.id).delete()
     db.query(ConditionDimension).filter_by(id=dimension.id).delete()

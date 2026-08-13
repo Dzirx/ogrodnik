@@ -6,8 +6,6 @@
 {% for node in nodes %}
   <li>
     <a href="/sections/{{ node.section.id }}">{{ node.section.title }}</a>
-    <small>({{ "%.2f"|format(node.section.structure_confidence) }})</small>
-    {% if node.section.review_status == "needs_review" %}<span class="needs-review">do sprawdzenia</span>{% endif %}
     {% if node.children %}{{ render_tree(node.children) }}{% endif %}
   </li>
 {% endfor %}

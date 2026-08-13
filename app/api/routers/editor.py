@@ -111,6 +111,7 @@ def decide_task(
     keep_fact_id: str = Form(""),
     disjoint_pair_a: str = Form(""),
     disjoint_pair_b: str = Form(""),
+    concept_data_type: str = Form(""),
     decided_by: str = Form("redaktor"),
     note: str = Form(""),
     status: str = Form("open"),
@@ -125,6 +126,7 @@ def decide_task(
             merge_into=merge_into or None,
             keep_fact_id=int(keep_fact_id) if keep_fact_id else None,
             disjoint_pair=disjoint_pair,
+            concept_data_type=concept_data_type or None,
             decided_by=decided_by or "redaktor",
             note=note or None,
         )

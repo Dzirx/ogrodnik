@@ -8,6 +8,7 @@ import pytest
 from app.db.base import SessionLocal
 from app.db.models import (
     Concept,
+    ConceptAlias,
     ConditionAlias,
     ConditionDimension,
     ConditionValue,
@@ -76,7 +77,13 @@ def scenario():
     db.query(DocumentSection).filter_by(id=section.id).delete()
     db.query(SourceVersion).filter_by(id=version.id).delete()
     db.query(Source).filter_by(id=source.id).delete()
-    db.query(Concept).filter_by(workspace_id=ws.id).delete()  # w tym ew. "new:" propozycje z testu
+
+    # "new:" propozycje z testu moga dostac ConceptAlias + ReviewTask(concept)
+    # - musza zniknac PRZED Concept (FK ConceptAlias.concept_id).
+    concept_ids = [c.id for c in db.query(Concept).filter_by(workspace_id=ws.id).all()]
+    db.query(ReviewTask).filter(ReviewTask.target_type == "concept", ReviewTask.target_id.in_(concept_ids)).delete(synchronize_session=False)
+    db.query(ConceptAlias).filter(ConceptAlias.concept_id.in_(concept_ids)).delete(synchronize_session=False)
+    db.query(Concept).filter_by(workspace_id=ws.id).delete()
 
     # resolve_conditions (wolane wewnatrz _persist_statement) moze przy
     # nieznanej fraz warunku dopisac ConditionDimension/ConditionValue +
@@ -211,6 +218,77 @@ def test_process_block_proposes_new_concept_as_candidate(scenario, monkeypatch):
 
     new_concept = db.query(Concept).filter_by(workspace_id=workspace_id, code="cos_nowego").one()
     assert new_concept.status == "candidate"  # nie automatycznie globalny wpis slownikowy (§6.2)
+
+    task = db.query(ReviewTask).filter_by(task_type="concept_review", target_type="concept", target_id=new_concept.id).one()
+    assert task.status == "open"
+
+
+def test_process_block_second_occurrence_of_new_concept_does_not_duplicate_task(scenario, monkeypatch):
+    """Ta sama etykieta "new:" w dwoch wywolaniach ekstrakcji na tym samym
+    bloku musi trafic w ten sam Concept (istniejacy juz kod) i NIE stworzyc
+    drugiego ReviewTask - mirror test_unknown_phrase_creates_one_candidate_and_one_review_task
+    dla warunkow."""
+    db, workspace_id, subject, block, run = scenario
+    fake_response = {
+        "statements": [
+            {
+                "statement_kind": "descriptive_fact",
+                "subject_text": "pomidor",
+                "concept_code": "new:cos_nowego",
+                "number_candidate_index": None,
+                "value_text": "opisowa wartosc",
+                "conditions_raw": [],
+                "assertion_mode": "is",
+                "evidence_quote": "Optymalne podłoże ma pH 6,0-6,5.",
+            }
+        ]
+    }
+    monkeypatch.setattr(pipeline_module, "extract_statements", MagicMock(return_value=fake_response))
+
+    pipeline_module.process_block(db, block, run, known_concepts=[], known_dimensions=[], default_subject=subject, workspace_id=workspace_id)
+    pipeline_module.process_block(db, block, run, known_concepts=[], known_dimensions=[], default_subject=subject, workspace_id=workspace_id)
+
+    concepts = db.query(Concept).filter_by(workspace_id=workspace_id, code="cos_nowego").all()
+    assert len(concepts) == 1
+    tasks = db.query(ReviewTask).filter_by(task_type="concept_review", target_type="concept", target_id=concepts[0].id).all()
+    assert len(tasks) == 1
+
+
+def test_process_block_maps_to_concept_via_confirmed_alias(scenario, monkeypatch):
+    """Alias juz potwierdzony przez redaktora (ConceptAlias) mapuje nowa
+    etykiete na istniejacy koncept bez tworzenia nowego wiersza/ReviewTask -
+    mirror test_known_alias_maps_immediately dla warunkow."""
+    db, workspace_id, subject, block, run = scenario
+    existing = Concept(workspace_id=workspace_id, code="masa_owocow", label="Masa owocow", data_type="numeric", status="approved")
+    db.add(existing)
+    db.commit()
+    db.add(ConceptAlias(concept_id=existing.id, alias_text="waga owocow", scope="workspace", confirmed_by="redaktor", status="approved"))
+    db.commit()
+
+    fake_response = {
+        "statements": [
+            {
+                "statement_kind": "descriptive_fact",
+                "subject_text": "pomidor",
+                "concept_code": "new:waga owocow",
+                "number_candidate_index": None,
+                "value_text": "150g",
+                "conditions_raw": [],
+                "assertion_mode": "is",
+                "evidence_quote": "Optymalne podłoże ma pH 6,0-6,5.",
+            }
+        ]
+    }
+    monkeypatch.setattr(pipeline_module, "extract_statements", MagicMock(return_value=fake_response))
+
+    before_count = db.query(Concept).filter_by(workspace_id=workspace_id).count()  # "ph" (seed) + "masa_owocow"
+    pipeline_module.process_block(db, block, run, known_concepts=[], known_dimensions=[], default_subject=subject, workspace_id=workspace_id)
+
+    assert db.query(Concept).filter_by(workspace_id=workspace_id).count() == before_count  # zero nowych wierszy - trafilo w alias
+    fact = db.query(Fact).filter_by(concept_id=existing.id).one()
+    assert fact.original_value_text == "150g"
+    # zero nowego ReviewTask - nie ma nowego Concept, do ktorego mogl by sie odnosic
+    assert db.query(ReviewTask).filter_by(task_type="concept_review", target_type="concept", target_id=existing.id).count() == 0
 
 
 def test_irrelevant_statement_creates_no_fact(scenario, monkeypatch):

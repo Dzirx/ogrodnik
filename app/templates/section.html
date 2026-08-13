@@ -3,10 +3,6 @@
 {% block content %}
 <div class="breadcrumb">{{ section.path_json | join(" → ") }}</div>
 <h1>{{ section.title }}</h1>
-<p>
-  structure_confidence={{ "%.2f"|format(section.structure_confidence) }},
-  review_status={{ section.review_status }}
-</p>
 <a href="/versions/{{ section.source_version_id }}">← wróć do źródła</a>
 
 <h2>Bloki</h2>

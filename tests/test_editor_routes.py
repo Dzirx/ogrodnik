@@ -14,6 +14,8 @@ from fastapi.testclient import TestClient
 from app.api.main import app
 from app.db.base import SessionLocal
 from app.db.models import (
+    Concept,
+    ConceptAlias,
     Decision,
     Evidence,
     Fact,
@@ -74,8 +76,16 @@ def workspace():
         seg.id for vid in version_ids for seg in db.query(SourceTranscriptSegment).filter_by(source_version_id=vid).all()
     ]
 
-    db.query(Decision).filter(Decision.task_id.in_(task_ids)).delete(synchronize_session=False)
-    db.query(ReviewTask).filter(ReviewTask.id.in_(task_ids)).delete(synchronize_session=False)
+    concept_ids = [c.id for c in db.query(Concept).filter_by(workspace_id=ws.id).all()]
+    concept_task_ids = [
+        t.id
+        for t in db.query(ReviewTask)
+        .filter(ReviewTask.target_type == "concept", ReviewTask.target_id.in_(concept_ids))
+        .all()
+    ]
+
+    db.query(Decision).filter(Decision.task_id.in_(task_ids + concept_task_ids)).delete(synchronize_session=False)
+    db.query(ReviewTask).filter(ReviewTask.id.in_(task_ids + concept_task_ids)).delete(synchronize_session=False)
     db.query(Fact).filter(Fact.id.in_(fact_ids)).delete(synchronize_session=False)
     db.query(SourceStatement).filter(SourceStatement.id.in_(statement_ids)).delete(synchronize_session=False)
     db.query(Evidence).filter(Evidence.id.in_(evidence_ids)).delete(synchronize_session=False)
@@ -83,6 +93,8 @@ def workspace():
     db.query(SourceTranscriptSegment).filter(SourceTranscriptSegment.id.in_(segment_ids)).delete(synchronize_session=False)
     db.query(SourceVersion).filter(SourceVersion.id.in_(version_ids)).delete(synchronize_session=False)
     db.query(Source).filter_by(workspace_id=ws.id).delete()
+    db.query(ConceptAlias).filter(ConceptAlias.concept_id.in_(concept_ids)).delete(synchronize_session=False)
+    db.query(Concept).filter_by(workspace_id=ws.id).delete(synchronize_session=False)
     db.query(Workspace).filter_by(id=ws.id).delete()
     db.commit()
     db.close()
@@ -151,6 +163,37 @@ def test_decide_route_surfaces_error_in_redirect_query(workspace):
 
     assert response.status_code == 303
     assert "error=" in response.headers["location"]
+
+
+def _make_concept_review_task(db, workspace_id, code="test_koncept"):
+    concept = Concept(workspace_id=workspace_id, code=code, label=code, data_type="text", status="candidate")
+    db.add(concept)
+    db.commit()
+    task = ReviewTask(
+        task_type="concept_review", target_type="concept", target_id=concept.id,
+        question_json={"label": concept.label},
+    )
+    db.add(task)
+    db.commit()
+    return concept, task
+
+
+def test_decide_route_approves_concept_with_data_type_override(workspace):
+    db, workspace_id = workspace
+    concept, task = _make_concept_review_task(db, workspace_id)
+
+    response = client.post(
+        f"/review-tasks/{task.id}/decide",
+        data={"action": "approve", "status": "open", "task_type": "concept_review", "concept_data_type": "numeric", "decided_by": "http-test"},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    db.refresh(concept)
+    db.refresh(task)
+    assert task.status == "resolved"
+    assert concept.status == "approved"
+    assert concept.data_type == "numeric"
 
 
 def test_approve_fact_route_redirects_to_concept_facts(workspace):

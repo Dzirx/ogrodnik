@@ -19,6 +19,13 @@ def test_review_tasks_page_filters_by_type():
     assert "condition_review" in response.text
 
 
+def test_review_tasks_page_shows_concept_review():
+    response = client.get("/review-tasks", params={"task_type": "concept_review"})
+    assert response.status_code == 200
+    assert "concept_review" in response.text
+    assert "Nowe pojęcie" in response.text
+
+
 def test_review_tasks_page_excludes_structure_review():
     # structure_review nigdy nie ma zadnej akcji do wykonania w GUI (decide()
     # go nie obsluguje) - review_tasks_list go wyklucza bezwarunkowo, nawet

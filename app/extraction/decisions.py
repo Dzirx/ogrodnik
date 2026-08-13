@@ -19,6 +19,7 @@ from app.db.models import (
     ConditionAlias,
     ConditionValue,
     Concept,
+    ConceptAlias,
     ConflictGroup,
     ConflictMember,
     Decision,
@@ -61,6 +62,7 @@ def decide(
     merge_into: str | None = None,
     keep_fact_id: int | None = None,
     disjoint_pair: tuple[str, str] | None = None,
+    concept_data_type: str | None = None,
     decided_by: str = "redaktor",
     note: str | None = None,
 ) -> str:
@@ -84,6 +86,16 @@ def decide(
                 db, task, approve=(action == "approve"), merge_into=merge_into, decided_by=decided_by, note=note
             )
             affected_pairs = []
+        elif task.task_type == "concept_review":
+            summary, affected_pairs = _decide_concept(
+                db,
+                task,
+                approve=(action == "approve"),
+                merge_into=merge_into,
+                concept_data_type=concept_data_type,
+                decided_by=decided_by,
+                note=note,
+            )
         elif task.task_type == "conflict_review":
             summary = _decide_conflict(
                 db,
@@ -195,6 +207,129 @@ def _decide_condition(db, task: ReviewTask, approve: bool, merge_into: str | Non
         )
     )
     return f"condition_value {candidate_value.id} -> alias '{raw_text}' potwierdzony na {target_value.code}"
+
+
+def _decide_concept(
+    db,
+    task: ReviewTask,
+    approve: bool,
+    merge_into: str | None,
+    concept_data_type: str | None,
+    decided_by: str,
+    note: str | None,
+) -> tuple[str, list[tuple[int, int]]]:
+    """Mirror _decide_condition. Odejscie od 1:1 mirroringu: Fact.concept_id
+    jest bezposrednim FK (nie stringiem w JSON jak dla warunkow) - scalenie
+    musi fizycznie przepisac Fact.concept_id na juz istniejacych wierszach,
+    inaczej fakty zostaja osierocone pod supersedowanym konceptem na zawsze.
+    Patrz docs/plans."""
+    candidate = db.get(Concept, task.target_id)
+    if candidate is None:
+        raise ValueError(f"concept {task.target_id} nie istnieje")
+
+    if not approve:
+        candidate.status = "rejected"
+        _resolve_task(db, task)
+        db.add(
+            Decision(
+                task_id=task.id,
+                decision_type="reject_concept",
+                payload_json={"concept_id": candidate.id, "label": candidate.label},
+                decided_by=decided_by,
+                note=note,
+            )
+        )
+        return f"concept {candidate.id} -> rejected", []
+
+    affected_pairs: set[tuple[int, int]] = set()
+
+    if merge_into:
+        target = (
+            db.query(Concept)
+            .filter_by(workspace_id=candidate.workspace_id, code=merge_into)
+            .one_or_none()
+        )
+        if target is None:
+            raise ValueError(f"koncept o kodzie '{merge_into}' nie istnieje w tym workspace")
+        if target.id == candidate.id:
+            raise ValueError("nie mozna scalic konceptu z samym soba")
+
+        candidate.status = "superseded"
+
+        moved_facts = db.query(Fact).filter_by(concept_id=candidate.id).all()
+        for f in moved_facts:
+            f.concept_id = target.id
+            if f.status == "approved":
+                affected_pairs.add((f.subject_id, target.id))
+
+        # Domkniecie analogicznej dziury istniejacej dzis w _decide_condition
+        # (target_value.status tam nigdy nie jest promowany przy merge) -
+        # tutaj promujemy target, jesli sam byl jeszcze candidate.
+        if target.status == "candidate":
+            target.status = "approved"
+            target_task = (
+                db.query(ReviewTask)
+                .filter_by(task_type="concept_review", target_type="concept", target_id=target.id, status="open")
+                .one_or_none()
+            )
+            if target_task is not None:
+                _resolve_task(db, target_task)
+                db.add(
+                    Decision(
+                        task_id=target_task.id,
+                        decision_type="approve_concept_via_merge",
+                        payload_json={"concept_id": target.id, "merged_from_concept_id": candidate.id},
+                        decided_by=decided_by,
+                        note="automatycznie zatwierdzony jako cel scalenia innego konceptu",
+                    )
+                )
+
+        db.add(
+            ConceptAlias(
+                concept_id=target.id,
+                alias_text=candidate.label,
+                scope="workspace",
+                confirmed_by=decided_by,
+                status="approved",
+            )
+        )
+        outcome = f"concept {candidate.id} -> scalony z '{target.code}' ({len(moved_facts)} faktow przepisanych)"
+        decision_type = "merge_concept_alias"
+        payload = {
+            "concept_id": candidate.id,
+            "target_concept_id": target.id,
+            "moved_fact_count": len(moved_facts),
+        }
+    else:
+        candidate.status = "approved"
+        if concept_data_type in ("numeric", "text", "categorical"):
+            candidate.data_type = concept_data_type
+        db.add(
+            ConceptAlias(
+                concept_id=candidate.id,
+                alias_text=candidate.label,
+                scope="workspace",
+                confirmed_by=decided_by,
+                status="approved",
+            )
+        )
+        for f in db.query(Fact).filter_by(concept_id=candidate.id, status="approved").all():
+            affected_pairs.add((f.subject_id, candidate.id))
+        outcome = f"concept {candidate.id} -> approved"
+        decision_type = "approve_concept"
+        payload = {"concept_id": candidate.id}
+
+    _resolve_task(db, task)
+    db.add(
+        Decision(
+            task_id=task.id,
+            decision_type=decision_type,
+            payload_json=payload,
+            decided_by=decided_by,
+            note=note,
+        )
+    )
+    return outcome, list(affected_pairs)
 
 
 def _decide_conflict(
@@ -484,5 +619,46 @@ def auto_approve_facts_with_verified_number() -> int:
 
         db.commit()
         return updated
+    finally:
+        db.close()
+
+
+def backfill_concept_review_tasks(min_fact_count: int = 0) -> dict:
+    """Jednorazowa korekta danych (nie migracja schematu) - tworzy retroaktywnie
+    concept_review dla Concept.status=='candidate' bez juz istniejacego
+    review_task (przed dobudowaniu tego mechanizmu, _resolve_concept nigdy nie
+    tworzyl ReviewTask przy tworzeniu candidate Concept - patrz docs/plans).
+    min_fact_count filtruje wolumen - concepty z realnymi faktami dostaja
+    priority=1 (wyzej w kolejce po sortowaniu), bez faktow priority=0.
+    Idempotentna - bezpieczna do wielokrotnego uruchamiania z rosnacym
+    min_fact_count."""
+    db = SessionLocal()
+    try:
+        created = skipped_has_task = skipped_low_priority = 0
+        for concept in db.query(Concept).filter_by(status="candidate").all():
+            fact_count = db.query(Fact).filter_by(concept_id=concept.id).count()
+            if fact_count < min_fact_count:
+                skipped_low_priority += 1
+                continue
+            exists = (
+                db.query(ReviewTask)
+                .filter_by(task_type="concept_review", target_type="concept", target_id=concept.id)
+                .one_or_none()
+            )
+            if exists is not None:
+                skipped_has_task += 1
+                continue
+            db.add(
+                ReviewTask(
+                    task_type="concept_review",
+                    target_type="concept",
+                    target_id=concept.id,
+                    priority=1 if fact_count > 0 else 0,
+                    question_json={"label": concept.label, "fact_count": fact_count},
+                )
+            )
+            created += 1
+        db.commit()
+        return {"created": created, "skipped_has_task": skipped_has_task, "skipped_low_priority": skipped_low_priority}
     finally:
         db.close()

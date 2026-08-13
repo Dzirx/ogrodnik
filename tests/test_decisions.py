@@ -7,6 +7,7 @@ from app.db.models import (
     ConditionDimension,
     ConditionValue,
     Concept,
+    ConceptAlias,
     ConflictGroup,
     ConflictMember,
     Decision,
@@ -25,6 +26,7 @@ from app.extraction.decisions import (
     approve_fact,
     auto_approve_facts_with_verified_number,
     auto_approve_qualitative_statements,
+    backfill_concept_review_tasks,
     backfill_evidence_status,
     decide,
     list_review_tasks,
@@ -69,10 +71,21 @@ def workspace():
         .all()
     ]
 
+    # Concept moze byc "target" scalenia (merge_into) - wtedy nie jest juz
+    # koniecznie polaczony z tym workspace przez Fact/Source, ale nadal ma
+    # workspace_id == ws.id, wiec ten query go i tak znajdzie.
+    concept_ids = [c.id for c in db.query(Concept).filter_by(workspace_id=ws.id).all()]
+    concept_task_ids = [
+        t.id
+        for t in db.query(ReviewTask)
+        .filter(ReviewTask.target_type == "concept", ReviewTask.target_id.in_(concept_ids))
+        .all()
+    ]
+
     # Decision.task_id ma FK do review_tasks - musi zniknac PRZED ReviewTask.
-    db.query(Decision).filter(Decision.task_id.in_(condition_task_ids + statement_task_ids)).delete(
-        synchronize_session=False
-    )
+    db.query(Decision).filter(
+        Decision.task_id.in_(condition_task_ids + statement_task_ids + concept_task_ids)
+    ).delete(synchronize_session=False)
     db.query(ConditionAlias).filter(ConditionAlias.value_id.in_(value_ids)).delete(synchronize_session=False)
     db.query(ReviewTask).filter(ReviewTask.id.in_(condition_task_ids)).delete(synchronize_session=False)
     db.query(ConditionValue).filter(ConditionValue.id.in_(value_ids)).delete(synchronize_session=False)
@@ -86,6 +99,9 @@ def workspace():
     db.query(SourceBlock).filter(SourceBlock.id.in_(block_ids)).delete(synchronize_session=False)
     db.query(SourceVersion).filter(SourceVersion.id.in_(version_ids)).delete(synchronize_session=False)
     db.query(Source).filter_by(workspace_id=ws.id).delete()
+
+    db.query(ReviewTask).filter(ReviewTask.id.in_(concept_task_ids)).delete(synchronize_session=False)
+    db.query(ConceptAlias).filter(ConceptAlias.concept_id.in_(concept_ids)).delete(synchronize_session=False)
     db.query(Concept).filter_by(workspace_id=ws.id).delete(synchronize_session=False)  # Fact usuniety wyzej, bezpiecznie
     db.query(Workspace).filter_by(id=ws.id).delete()
     db.commit()
@@ -267,6 +283,144 @@ def test_reject_condition_value(workspace):
     db.refresh(candidate)
     assert candidate.status == "rejected"
     assert db.query(ConditionAlias).filter_by(value_id=candidate.id).count() == 0
+
+
+def _make_candidate_concept(db, workspace_id, code, fact_status=None):
+    """Concept candidate + jego concept_review task, opcjonalnie z powiazanym
+    Fact (przez minimalny lancuch Source/SourceVersion/SourceStatement, wzorem
+    _make_source_statement_with_fact) - do testow _decide_concept."""
+    concept = Concept(workspace_id=workspace_id, code=code, label=code, data_type="text", status="candidate")
+    db.add(concept)
+    db.commit()
+    task = ReviewTask(
+        task_type="concept_review", target_type="concept", target_id=concept.id,
+        question_json={"label": concept.label},
+    )
+    db.add(task)
+    db.commit()
+
+    fact = None
+    if fact_status is not None:
+        source = Source(workspace_id=workspace_id, kind="pdf_book", title="T", source_role="poradnik", rights_status="confirmed")
+        db.add(source)
+        db.commit()
+        version = SourceVersion(source_id=source.id, sha256="x", object_key="unused")
+        db.add(version)
+        db.commit()
+        statement = SourceStatement(
+            source_version_id=version.id, statement_kind="descriptive_fact", assertion_mode="is",
+            text="t", conditions_json={"context_state": "not_stated", "items": []}, status=fact_status,
+        )
+        db.add(statement)
+        db.commit()
+        fact = Fact(
+            source_statement_id=statement.id, concept_id=concept.id,
+            original_value_json={"type": "scalar", "value": 1, "unit": None},
+            conditions_json={"context_state": "not_stated", "items": []}, status=fact_status,
+        )
+        db.add(fact)
+        db.commit()
+    return concept, task, fact
+
+
+def test_approve_concept_review_as_new_creates_self_alias_and_sets_data_type(workspace):
+    db, workspace_id = workspace
+    concept, task, fact = _make_candidate_concept(db, workspace_id, "masa_owocow", fact_status="approved")
+
+    summary = decide(task.id, "approve", concept_data_type="numeric", decided_by="tester")
+
+    db.refresh(concept)
+    db.refresh(task)
+    assert concept.status == "approved"
+    assert concept.data_type == "numeric"
+    assert task.status == "resolved"
+    assert "approved" in summary
+
+    alias = db.query(ConceptAlias).filter_by(concept_id=concept.id, alias_text=concept.label).one()
+    assert alias.status == "approved"
+    decision = db.query(Decision).filter_by(task_id=task.id).one()
+    assert decision.decision_type == "approve_concept"
+    assert decision.decided_by == "tester"
+
+
+def test_approve_concept_review_with_merge_into_repoints_facts_and_supersedes_candidate(workspace):
+    db, workspace_id = workspace
+    target, _target_task, _ = _make_candidate_concept(db, workspace_id, "czas_dojrzewania")
+    target.status = "approved"
+    db.commit()
+    candidate, task, fact = _make_candidate_concept(db, workspace_id, "czas_do_dojrzewania", fact_status="approved")
+
+    decide(task.id, "approve", merge_into="czas_dojrzewania", decided_by="tester")
+
+    db.refresh(candidate)
+    db.refresh(task)
+    db.refresh(fact)
+    assert candidate.status == "superseded"
+    assert task.status == "resolved"
+    assert fact.concept_id == target.id  # przepisane - inaczej fakt zostalby osierocony na zawsze
+
+    alias = db.query(ConceptAlias).filter_by(concept_id=target.id, alias_text=candidate.label).one()
+    assert alias.status == "approved"
+    decision = db.query(Decision).filter_by(task_id=task.id).one()
+    assert decision.decision_type == "merge_concept_alias"
+    assert decision.payload_json["moved_fact_count"] == 1
+
+
+def test_approve_concept_review_merge_into_candidate_target_promotes_target(workspace):
+    """Domkniecie dziury analogicznej do tej w _decide_condition (target
+    nigdy tam nie jest promowany przy merge) - tu target rowniez candidate
+    zostaje automatycznie approved + jego task rozwiazany w tej samej
+    decyzji."""
+    db, workspace_id = workspace
+    target, target_task, _ = _make_candidate_concept(db, workspace_id, "czas_dojrzewania")
+    candidate, task, _ = _make_candidate_concept(db, workspace_id, "czas_do_dojrzewania")
+
+    decide(task.id, "approve", merge_into="czas_dojrzewania", decided_by="tester")
+
+    db.refresh(target)
+    db.refresh(target_task)
+    assert target.status == "approved"
+    assert target_task.status == "resolved"
+    decision = db.query(Decision).filter_by(task_id=target_task.id).one()
+    assert decision.decision_type == "approve_concept_via_merge"
+
+
+def test_reject_concept_review(workspace):
+    db, workspace_id = workspace
+    concept, task, _ = _make_candidate_concept(db, workspace_id, "aksamitki")
+
+    decide(task.id, "reject")
+
+    db.refresh(concept)
+    db.refresh(task)
+    assert concept.status == "rejected"
+    assert task.status == "resolved"
+    assert db.query(ConceptAlias).filter_by(concept_id=concept.id).count() == 0
+
+
+def test_backfill_concept_review_tasks_respects_min_fact_count_and_is_idempotent(workspace):
+    # dziala globalnie (jak backfill_evidence_status) - test sprawdza tylko wlasne dane
+    db, workspace_id = workspace
+    empty_concept = Concept(workspace_id=workspace_id, code="balast_test", label="balast", data_type="text", status="candidate")
+    db.add(empty_concept)
+    db.commit()
+    concept_with_fact, _existing_task, _fact = _make_candidate_concept(db, workspace_id, "z_faktem_test", fact_status="candidate")
+    # usun task stworzony przez _resolve_concept-owy wzorzec pomocnika, zeby
+    # sprawdzic ze backfill go SAM odtworzy (idempotentnosc wzgledem stanu "brak taska")
+    db.query(ReviewTask).filter_by(target_type="concept", target_id=concept_with_fact.id).delete()
+    db.commit()
+
+    result = backfill_concept_review_tasks(min_fact_count=1)
+
+    task_empty = db.query(ReviewTask).filter_by(task_type="concept_review", target_type="concept", target_id=empty_concept.id).one_or_none()
+    task_with_fact = db.query(ReviewTask).filter_by(task_type="concept_review", target_type="concept", target_id=concept_with_fact.id).one_or_none()
+    assert task_empty is None  # min_fact_count=1 pomija pusty koncept
+    assert task_with_fact is not None
+    assert task_with_fact.priority == 1
+    assert result["created"] >= 1
+
+    backfill_concept_review_tasks(min_fact_count=1)
+    assert db.query(ReviewTask).filter_by(task_type="concept_review", target_type="concept", target_id=concept_with_fact.id).count() == 1
 
 
 def test_list_review_tasks_filters_by_type_and_status(workspace):

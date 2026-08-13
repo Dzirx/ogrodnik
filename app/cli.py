@@ -14,6 +14,7 @@ from app.extraction.compare import compare_facts
 from app.extraction.decisions import approve_fact
 from app.extraction.decisions import auto_approve_facts_with_verified_number
 from app.extraction.decisions import auto_approve_qualitative_statements
+from app.extraction.decisions import backfill_concept_review_tasks
 from app.extraction.decisions import backfill_evidence_status
 from app.extraction.decisions import decide as decide_review_task
 from app.extraction.decisions import list_review_tasks
@@ -236,6 +237,12 @@ def auto_approve_facts_with_verified_number_cmd(args: argparse.Namespace) -> int
     return 0
 
 
+def backfill_concept_review_cmd(args: argparse.Namespace) -> int:
+    result = backfill_concept_review_tasks(min_fact_count=args.min_facts)
+    print(f"backfill-concept-review: {result}")
+    return 0
+
+
 def compare_facts_cmd(args: argparse.Namespace) -> int:
     from app.db.models import Concept, Subject
 
@@ -377,6 +384,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Jednorazowo zatwierdza fakty z poprawna liczba+jednostka, ale niezgodnym cytatem (patrz docs/plans)",
     )
     p_auto_approve_facts.set_defaults(func=auto_approve_facts_with_verified_number_cmd)
+
+    p_backfill_concepts = sub.add_parser(
+        "backfill-concept-review",
+        help="Tworzy retroaktywnie concept_review dla istniejacych candidate Concept (patrz docs/plans)",
+    )
+    p_backfill_concepts.add_argument("--min-facts", type=int, default=0)
+    p_backfill_concepts.set_defaults(func=backfill_concept_review_cmd)
 
     p_compare = sub.add_parser("compare-facts", help="Porownuje zatwierdzone facts dla subject+concept")
     p_compare.add_argument("--subject", required=True)
