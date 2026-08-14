@@ -18,6 +18,7 @@ from app.db.models import (
     Fact,
     SourceBlock,
     SourcePage,
+    SourceStatement,
     SourceTranscriptSegment,
     SourceVersion,
 )
@@ -155,19 +156,57 @@ def render_document(db, document_ir: dict, section_labels: dict[str, str], title
         paragraphs = []
         for block in section.get("blocks", []):
             text = block["text_template"]
+            unverified_fact_refs = set(block.get("unverified_fact_refs", []))
             for fact_ref in block.get("fact_refs", []):
+                # blok oznaczony needs_review (patrz docs/plans,
+                # app/generation/audit.py::flag_unverified_blocks) moze
+                # wskazywac fakt, ktory audyt uznal za niewazny (nieoferowany/
+                # nieaktualny/nieaprobowany - model potrafi napisac slot
+                # {{FACT:f_ID}} wskazujacy fakt spoza tego, co realnie
+                # dostal, bo text_template to wolny tekst, nie ograniczony
+                # schematem enum jak sam fact_refs). Pokazujemy PRAWDZIWA
+                # wartosc faktu (jesli fakt istnieje), z jawna adnotacja "to
+                # niepotwierdzone" - zamiast ukrywac liczbe za ogolnikowym
+                # placeholderem. Jesli fakt w ogole nie istnieje (model
+                # wymyslil ID od zera) - nie ma zadnej prawdziwej wartosci do
+                # pokazania, tylko jawna informacja o tym.
                 fact = db.get(Fact, int(fact_ref[len("f_") :]))
-                text = text.replace("{{FACT:" + fact_ref + "}}", format_value(fact.original_value_json, fact.original_value_text))
+                if fact is None:
+                    replacement = "(brak takiej wartości w źródłach)"
+                else:
+                    value_text = format_value(fact.original_value_json, fact.original_value_text)
+                    replacement = (
+                        f"{value_text} (wartość niepotwierdzona)" if fact_ref in unverified_fact_refs else value_text
+                    )
+                text = text.replace("{{FACT:" + fact_ref + "}}", replacement)
+
+            # statement_refs sa dowodem rownie legalnym jak evidence_refs
+            # (patrz app/generation/audit.py::_audit_block, prompt w llm.py)
+            # - kazdy SourceStatement ma wlasny evidence_id, wiec cytowanie
+            # go w tekscie powinno tez tworzyc marker/wpis w "Zrodla i
+            # dowody", nawet gdy blok nie deklarowal evidence_refs osobno.
+            # Lista (nie set) - zachowuje kolejnosc evidence_refs jak dotad
+            # (testy asertuja konkretne numery markerow), statement-owe
+            # dowody dokladane na koncu, bez duplikatow.
+            evidence_refs_for_markers = list(block.get("evidence_refs", []))
+            seen_evidence_refs = set(evidence_refs_for_markers)
+            for statement_ref in block.get("statement_refs", []):
+                statement = db.get(SourceStatement, int(statement_ref[len("s_") :]))
+                if statement is not None and statement.evidence_id is not None:
+                    resolved_ref = f"e_{statement.evidence_id}"
+                    if resolved_ref not in seen_evidence_refs:
+                        seen_evidence_refs.add(resolved_ref)
+                        evidence_refs_for_markers.append(resolved_ref)
 
             markers = []
-            for evidence_ref in block.get("evidence_refs", []):
+            for evidence_ref in evidence_refs_for_markers:
                 if evidence_ref not in marker_by_evidence_ref:
                     marker_by_evidence_ref[evidence_ref] = len(marker_by_evidence_ref) + 1
                 markers.append(marker_by_evidence_ref[evidence_ref])
             if markers:
                 text = text + " " + " ".join(f"[Ź{m}]" for m in sorted(set(markers)))
 
-            paragraphs.append(text)
+            paragraphs.append({"text": text, "needs_review": bool(block.get("needs_review"))})
 
         sections_rendered.append(
             {"code": section["code"], "label": section_labels.get(section["code"], section["code"]), "paragraphs": paragraphs}
@@ -176,6 +215,9 @@ def render_document(db, document_ir: dict, section_labels: dict[str, str], title
     manifest = []
     for evidence_ref, marker in sorted(marker_by_evidence_ref.items(), key=lambda kv: kv[1]):
         evidence = db.get(Evidence, int(evidence_ref[len("e_") :]))
+        if evidence is None:
+            # jak wyzej - needs_review blok moze wskazywac nieistniejacy dowod
+            continue
         info = _evidence_source_info(db, evidence)
         manifest.append({"marker": marker, "quote": evidence.quote_text, **info})
 

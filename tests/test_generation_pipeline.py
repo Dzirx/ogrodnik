@@ -147,11 +147,60 @@ def test_generate_document_version_produces_draft_with_clean_output(scenario, mo
         _cleanup(db, document_version_id, run_id)
 
 
-def test_generate_document_version_produces_blocked_when_audit_fails(scenario, monkeypatch):
+def test_generate_document_version_accepts_custom_template_bypassing_get_template(scenario, monkeypatch):
+    """custom_template (patrz docs/plans, redaktor sam wpisuje temat materialu)
+    ma pierwszenstwo nad template_code - get_template() nie powinno byc wolane
+    w ogole, gdy custom_template jest podany."""
+    db, subject, evidence = scenario
+
+    get_template_mock = MagicMock(side_effect=AssertionError("get_template nie powinno byc wolane"))
+    monkeypatch.setattr(pipeline_module, "get_template", get_template_mock)
+    monkeypatch.setattr(pipeline_module, "retrieve_section", _fake_retrieve_section_factory(evidence.id, None))
+    monkeypatch.setattr(
+        pipeline_module.llm,
+        "generate_section",
+        MagicMock(
+            return_value={
+                "blocks": [
+                    {
+                        "type": "paragraph",
+                        "text_template": "Opis jakosciowy bez liczby.",
+                        "fact_refs": [],
+                        "evidence_refs": [f"e_{evidence.id}"],
+                        "statement_refs": [],
+                    }
+                ]
+            }
+        ),
+    )
+
+    custom_template = {**FAKE_TEMPLATE, "code": "custom", "subject_name": subject.name}
+    document_version_id = pipeline_module.generate_document_version(custom_template=custom_template)
+    run_id = db.query(PipelineRun).filter_by(run_type="generation").order_by(PipelineRun.id.desc()).first().id
+
+    try:
+        version = db.get(DocumentVersion, document_version_id)
+        assert version.status == "draft"
+        get_template_mock.assert_not_called()
+    finally:
+        _cleanup(db, document_version_id, run_id)
+
+
+def test_generate_document_version_flags_bad_block_and_stays_draft(scenario, monkeypatch):
+    """Decyzja produktowa 2026-08-14 (patrz docs/plans): akapit z
+    naruszeniem, ktorego nie da sie bezpiecznie naprawic (tu:
+    bare_number_outside_slot - goly numer poza slotem w sekcji Z
+    oferowanymi faktami, wiec wymog slotu obowiazuje - patrz
+    app/generation/audit.py::_audit_block), NIE blokuje calego dokumentu ani
+    nie znika po cichu - zostaje w dokumencie, oznaczony needs_review,
+    dokument i tak konczy sie status='draft'. fact_id=999 (nieuzywany w
+    tresci bloku) tylko po to, zeby sekcja miala niepuste offered_facts -
+    inaczej (patrz docs/plans, 2026-08-14) goly numer w sekcji BEZ zadnych
+    oferowanych faktow jest juz dozwolony."""
     db, subject, evidence = scenario
 
     monkeypatch.setattr(pipeline_module, "get_template", lambda code: FAKE_TEMPLATE)
-    monkeypatch.setattr(pipeline_module, "retrieve_section", _fake_retrieve_section_factory(evidence.id, None))
+    monkeypatch.setattr(pipeline_module, "retrieve_section", _fake_retrieve_section_factory(evidence.id, 999))
     monkeypatch.setattr(
         pipeline_module.llm,
         "generate_section",
@@ -175,10 +224,45 @@ def test_generate_document_version_produces_blocked_when_audit_fails(scenario, m
 
     try:
         version = db.get(DocumentVersion, document_version_id)
-        assert version.status == "blocked"
-        assert version.generated_pdf_object_key is None
-        violations = version.document_ir_json["violations"]
-        assert any(v["rule"] == "bare_number_outside_slot" for v in violations)
+        assert version.status == "draft"
+        assert version.generated_pdf_object_key is not None
+
+        sec_a = next(s for s in version.document_ir_json["sections"] if s["code"] == "sec_a")
+        assert sec_a["status"] == "has_data"  # nic nie usuniete
+        assert sec_a["blocks"][0]["needs_review"] is True
+        assert "bare_number_outside_slot" in sec_a["blocks"][0]["review_issues"]
+
+        assert len(version.document_ir_json["flagged_blocks"]) == 1
+    finally:
+        _cleanup(db, document_version_id, run_id)
+
+
+def test_generate_document_version_treats_truncated_section_as_no_data(scenario, monkeypatch):
+    """Odpowiedz LLM urwana (LLMResponseTruncatedError) dla jednej sekcji nie
+    wywala calego joba - ta sekcja dostaje status='no_data', dokument i tak
+    konczy sie 'draft', PipelineRun 'done' (patrz docs/plans)."""
+    db, subject, evidence = scenario
+
+    monkeypatch.setattr(pipeline_module, "get_template", lambda code: FAKE_TEMPLATE)
+    monkeypatch.setattr(pipeline_module, "retrieve_section", _fake_retrieve_section_factory(evidence.id, None))
+    monkeypatch.setattr(
+        pipeline_module.llm,
+        "generate_section",
+        MagicMock(side_effect=pipeline_module.LLMResponseTruncatedError("urwane")),
+    )
+
+    document_version_id = pipeline_module.generate_document_version("test_template")
+    run_id = db.query(PipelineRun).filter_by(run_type="generation").order_by(PipelineRun.id.desc()).first().id
+
+    try:
+        version = db.get(DocumentVersion, document_version_id)
+        assert version.status == "draft"
+        sec_a = next(s for s in version.document_ir_json["sections"] if s["code"] == "sec_a")
+        assert sec_a["status"] == "no_data"
+        assert sec_a["blocks"] == []
+
+        run = db.get(PipelineRun, run_id)
+        assert run.status == "done"
     finally:
         _cleanup(db, document_version_id, run_id)
 

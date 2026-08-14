@@ -16,7 +16,7 @@ from app.db.models import (
     Subject,
     Workspace,
 )
-from app.generation.audit import audit_document
+from app.generation.audit import audit_document, flag_unverified_blocks
 
 NOT_STATED = {"context_state": "not_stated", "items": []}
 
@@ -152,6 +152,24 @@ def test_bare_number_outside_slot_is_violation(scenario):
     }
     violations = audit_document(db, _document_with_block(block), {"sec": _base_source_set(fact_id, evidence_id)})
     assert any(v["rule"] == "bare_number_outside_slot" for v in violations)
+
+
+def test_bare_number_outside_slot_is_allowed_when_section_has_no_offered_facts(scenario):
+    """Decyzja produktowa 2026-08-14 (patrz docs/plans): sekcja czysto
+    statement-based (bez zadnych oferowanych Faktow) nie ma jak spelnic
+    wymogu "liczba = slot" - liczba wprost w tekscie jest tam dozwolona,
+    dopoki caly blok ma wlasny dowod (evidence_refs/statement_refs)."""
+    db, subject_id, concept_id, evidence_id, statement_id, fact_id = scenario
+    block = {
+        "type": "paragraph",
+        "text_template": "Zakres to 22-28 stopni, wedlug zrodla.",
+        "fact_refs": [],
+        "evidence_refs": [f"e_{evidence_id}"],
+        "statement_refs": [f"s_{statement_id}"],
+    }
+    source_set = {"sec": _base_source_set(fact_id, evidence_id, statement_id=statement_id)}
+    violations = audit_document(db, _document_with_block(block), source_set)
+    assert not any(v["rule"] == "bare_number_outside_slot" for v in violations)
 
 
 def test_fact_ref_not_offered_is_violation(scenario):
@@ -316,6 +334,24 @@ def test_factual_block_without_evidence_is_violation(scenario):
     assert any(v["rule"] == "factual_block_without_evidence" for v in violations)
 
 
+def test_factual_block_with_only_statement_refs_is_not_a_violation(scenario):
+    """Prompt (app/generation/llm.py) explicite mowi, ze evidence_refs LUB
+    statement_refs wystarcza - regula tu do 2026-08-14 sprawdzala WYLACZNIE
+    evidence_refs, falszywie oznaczajac prawie kazdy akapit sekcji
+    statement-based jako "bez dowodu"."""
+    db, subject_id, concept_id, evidence_id, statement_id, fact_id = scenario
+    block = {
+        "type": "paragraph",
+        "text_template": "Tresc oparta na statemencie, nie fakcie.",
+        "fact_refs": [],
+        "evidence_refs": [],
+        "statement_refs": [f"s_{statement_id}"],
+    }
+    source_set = {"sec": _base_source_set(fact_id, evidence_id, statement_id=statement_id)}
+    violations = audit_document(db, _document_with_block(block), source_set)
+    assert not any(v["rule"] == "factual_block_without_evidence" for v in violations)
+
+
 def test_no_data_section_with_blocks_is_violation(scenario):
     db, subject_id, concept_id, evidence_id, statement_id, fact_id = scenario
     block = {
@@ -334,3 +370,114 @@ def test_no_data_section_without_blocks_has_no_violations(scenario):
     db, subject_id, concept_id, evidence_id, statement_id, fact_id = scenario
     document_ir = _document_with_block(None, status="no_data")
     assert audit_document(db, document_ir, {"sec": {}}) == []
+
+
+def test_flag_unverified_blocks_fixes_fact_refs_without_flagging(scenario):
+    """slot_fact_refs_mismatch (tresc juz w tekscie, fact_refs zapomniane) -
+    naprawiane deterministycznie, blok NIE dostaje needs_review (patrz
+    docs/plans - to nie jest niepewna tresc, tylko rozjazd ksiegowania)."""
+    db, subject_id, concept_id, evidence_id, statement_id, fact_id = scenario
+    block = {
+        "type": "paragraph",
+        "text_template": f"Zakres wynosi {{{{FACT:f_{fact_id}}}}}.",
+        "fact_refs": [],
+        "evidence_refs": [f"e_{evidence_id}"],
+        "statement_refs": [],
+    }
+    document_ir = _document_with_block(block)
+    source_set = {"sec": _base_source_set(fact_id, evidence_id)}
+
+    document_ir, flagged = flag_unverified_blocks(db, document_ir, source_set)
+
+    fixed_block = document_ir["sections"][0]["blocks"][0]
+    assert fixed_block["fact_refs"] == [f"f_{fact_id}"]
+    assert "needs_review" not in fixed_block
+    assert flagged == []
+
+
+def test_flag_unverified_blocks_flags_block_without_evidence_but_keeps_it(scenario):
+    """factual_block_without_evidence nie da sie bezpiecznie naprawic - blok
+    zostaje W dokumencie, oznaczony needs_review, zamiast byc usuniety albo
+    blokowac caly dokument (decyzja produktowa 2026-08-14, patrz docs/plans)."""
+    db, subject_id, concept_id, evidence_id, statement_id, fact_id = scenario
+    block = {
+        "type": "paragraph",
+        "text_template": "Tresc bez zadnego dowodu.",
+        "fact_refs": [],
+        "evidence_refs": [],
+        "statement_refs": [],
+    }
+    document_ir = _document_with_block(block)
+    source_set = {"sec": _base_source_set(fact_id, evidence_id)}
+
+    document_ir, flagged = flag_unverified_blocks(db, document_ir, source_set)
+
+    kept_block = document_ir["sections"][0]["blocks"][0]
+    assert kept_block is block  # nie usuniety, ten sam obiekt
+    assert kept_block["needs_review"] is True
+    assert "factual_block_without_evidence" in kept_block["review_issues"]
+    assert len(flagged) == 1
+    assert flagged[0]["section"] == "sec"
+
+
+def test_flag_unverified_blocks_keeps_both_good_and_bad_block(scenario):
+    db, subject_id, concept_id, evidence_id, statement_id, fact_id = scenario
+    good_block = {
+        "type": "paragraph",
+        "text_template": f"Zakres wynosi {{{{FACT:f_{fact_id}}}}}.",
+        "fact_refs": [f"f_{fact_id}"],
+        "evidence_refs": [f"e_{evidence_id}"],
+        "statement_refs": [],
+    }
+    bad_block = {
+        "type": "paragraph",
+        "text_template": "Tresc bez zadnego dowodu.",
+        "fact_refs": [],
+        "evidence_refs": [],
+        "statement_refs": [],
+    }
+    document_ir = {"sections": [{"code": "sec", "status": "has_data", "blocks": [good_block, bad_block]}]}
+    source_set = {"sec": _base_source_set(fact_id, evidence_id)}
+
+    document_ir, flagged = flag_unverified_blocks(db, document_ir, source_set)
+
+    blocks = document_ir["sections"][0]["blocks"]
+    assert len(blocks) == 2  # oba zostaja - nic nie jest usuwane
+    assert "needs_review" not in blocks[0]
+    assert blocks[1]["needs_review"] is True
+    assert len(flagged) == 1
+
+
+def test_flag_unverified_blocks_records_which_fact_refs_are_unverified(scenario):
+    """unverified_fact_refs identyfikuje KONKRETNE fact_refs, nie caly blok -
+    render.py (patrz docs/plans) uzywa tego, zeby dodac adnotacje "wartosc
+    niepotwierdzona" tylko przy tych referencjach, nie przy kazdej liczbie
+    w bloku."""
+    db, subject_id, concept_id, evidence_id, statement_id, fact_id = scenario
+    other_fact_ref = f"f_{fact_id + 999999}"
+    block = {
+        "type": "paragraph",
+        "text_template": f"Zakres wynosi {{{{FACT:{other_fact_ref}}}}}.",
+        "fact_refs": [other_fact_ref],
+        "evidence_refs": [f"e_{evidence_id}"],
+        "statement_refs": [],
+    }
+    document_ir = _document_with_block(block)
+    source_set = {"sec": _base_source_set(fact_id, evidence_id)}
+
+    document_ir, flagged = flag_unverified_blocks(db, document_ir, source_set)
+
+    kept_block = document_ir["sections"][0]["blocks"][0]
+    assert kept_block["needs_review"] is True
+    assert kept_block["unverified_fact_refs"] == [other_fact_ref]
+
+
+def test_flag_unverified_blocks_leaves_no_data_section_untouched(scenario):
+    db, subject_id, concept_id, evidence_id, statement_id, fact_id = scenario
+    document_ir = _document_with_block(None, status="no_data")
+
+    document_ir, flagged = flag_unverified_blocks(db, document_ir, {"sec": {}})
+
+    assert document_ir["sections"][0]["status"] == "no_data"
+    assert document_ir["sections"][0]["blocks"] == []
+    assert flagged == []

@@ -14,11 +14,11 @@ from fastapi.templating import Jinja2Templates
 from rq.exceptions import NoSuchJobError
 from rq.job import Job
 
-from app.cli import register_source_version
+from app.cli import _get_or_create_workspace, register_source_version
 from app.db.base import SessionLocal
 from app.db.models import Fact
 from app.extraction.decisions import approve_fact, decide as decide_review_task
-from app.generation.template import TEMPLATE_CODE
+from app.generation.template import TEMPLATE_CODE, build_custom_template
 from app.ingest.pipeline import build_structure, ingest_source_version
 from app.worker.queue import ingest_queue, redis_conn
 from app.worker.tasks import extract_facts, generate_document, resolve_conditions, sync_to_qdrant
@@ -161,6 +161,19 @@ def approve_fact_route(fact_id: int, decided_by: str = Form("redaktor"), note: s
 
 
 @router.post("/materials/generate")
-def generate_material(template_code: str = Form(TEMPLATE_CODE)):
-    job = ingest_queue.enqueue(generate_document, template_code, job_timeout=1800)
+def generate_material(
+    template_code: str = Form(TEMPLATE_CODE),
+    title: str = Form(""),
+    topic_description: str = Form(""),
+):
+    if topic_description.strip():
+        db = SessionLocal()
+        try:
+            workspace = _get_or_create_workspace(db, "pomidor")
+            custom_template = build_custom_template(db, workspace.id, title, topic_description)
+        finally:
+            db.close()
+        job = ingest_queue.enqueue(generate_document, custom_template=custom_template, job_timeout=1800)
+    else:
+        job = ingest_queue.enqueue(generate_document, template_code, job_timeout=1800)
     return RedirectResponse(f"/jobs/{job.id}?next=/materials", status_code=303)

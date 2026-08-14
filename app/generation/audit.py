@@ -27,6 +27,67 @@ _SLOT_RE = re.compile(r"\{\{FACT:(f_\d+)\}\}")
 _BARE_DIGIT_RE = re.compile(r"\d")
 
 
+def flag_unverified_blocks(db, document_ir: dict, source_set: dict) -> tuple[dict, list[dict]]:
+    """Alternatywa dla audit_document w normalnym przebiegu generowania
+    (patrz docs/plans, decyzja produktowa 2026-08-14): zamiast blokowac caly
+    dokument na pierwszym naruszeniu, akapit z problemem NIE do naprawienia
+    zostaje W dokumencie, tylko widocznie oznaczony ("needs_review") - tak
+    jak reszta tego systemu traktuje niepewne rzeczy (kolejka
+    extraction_review/condition_review/concept_review), zamiast ukrywac je
+    po cichu albo blokowac wszystko.
+
+    Reuzywa _audit_block (te sama regula co audit_document) - jedyna roznica
+    to co sie dzieje z wynikiem: `slot_fact_refs_mismatch` jest naprawiane
+    deterministycznie (fact_refs nadpisane zbiorem slotow z tekstu - tresc
+    juz tam jest, to czysta synchronizacja ksiegowania, nie dopisywanie
+    niczego nowego), a KAZDE pozostale naruszenie ustawia
+    block["needs_review"]=True + block["review_issues"]=[rules] zamiast
+    usuwac blok albo blokowac caly dokument. Status sekcji nigdy nie jest
+    tu zmieniany - nic nie jest usuwane, wiec sekcja nie moze "opustoszec".
+
+    audit_document() zostaje nietkniete w kodzie (wlasne testy,
+    zero-tolerancji audyt przydatny pozniej w Etapie D przy "zatwierdzeniu"
+    dokumentu po recznej redakcji oznaczonych akapitow) - ale nie jest juz
+    wolane z pipeline.py w normalnym przebiegu.
+
+    Zwraca (zmutowany document_ir, plaska lista oznaczonych blokow do zapisu
+    diagnostycznego - nie do osobnego wyswietlania, oznaczenie jest juz
+    widoczne w samym tekscie)."""
+    flagged: list[dict] = []
+
+    for section in document_ir.get("sections", []):
+        if section["status"] == "no_data":
+            continue
+
+        code = section["code"]
+        offered_facts, offered_evidence, offered_statements = _offered_ids(source_set.get(code, {}))
+
+        for index, block in enumerate(section.get("blocks", [])):
+            block["fact_refs"] = sorted(_SLOT_RE.findall(block.get("text_template", "")))
+
+            violations = _audit_block(db, code, index, block, offered_facts, offered_evidence, offered_statements)
+            if violations:
+                block["needs_review"] = True
+                block["review_issues"] = [v["rule"] for v in violations]
+                # Ktore konkretnie fact_refs sa niepewne (nie caly blok) - zeby
+                # render.py mogl pokazac PRAWDZIWA wartosc z adnotacja "wartosc
+                # niepotwierdzona" tylko przy TYCH referencjach, nie przy
+                # kazdej liczbie w bloku (patrz docs/plans, decyzja
+                # 2026-08-14). Detail dla fact_not_approved ma format
+                # "f_ID status=...", dla pozostalych dwoch to samo "f_ID" -
+                # pierwszy token dziala dla obu.
+                unverified_fact_refs = {
+                    v["detail"].split()[0]
+                    for v in violations
+                    if v["rule"] in ("fact_ref_not_offered", "fact_not_approved", "fact_in_open_conflict")
+                }
+                if unverified_fact_refs:
+                    block["unverified_fact_refs"] = sorted(unverified_fact_refs)
+                flagged.append({"section": code, "block_index": index, "violations": violations})
+
+    return document_ir, flagged
+
+
 def audit_document(db, document_ir: dict, source_set: dict) -> list[dict]:
     violations: list[dict] = []
 
@@ -84,8 +145,18 @@ def _audit_block(db, section_code: str, index: int, block: dict, offered_facts, 
             }
         )
 
+    # Goly numer poza slotem blokuje TYLKO w sekcjach, ktore w ogole maja
+    # oferowane Facts (topics) - tam liczba MUSI byc bezpiecznym slotem, bo
+    # jest weryfikowalna wzgledem konkretnego wiersza w bazie. W sekcjach
+    # czysto statement-based (offered_facts puste - nie ma tam ZADNYCH
+    # Faktow do zaoferowania, patrz retrieval.py::_retrieve_statements_section)
+    # ten wymog nie ma jak byc spelniony - liczba jest po prostu czescia
+    # cytowanego zdania, a caly blok i tak wymaga wlasnego dowodu
+    # (evidence_refs/statement_refs, patrz nizej) - decyzja produktowa
+    # 2026-08-14, patrz docs/plans: prosciej niz dodawanie nowego mechanizmu
+    # "fact_id" do statementow.
     bare_text = _SLOT_RE.sub("", text)
-    if _BARE_DIGIT_RE.search(bare_text):
+    if offered_facts and _BARE_DIGIT_RE.search(bare_text):
         violations.append(
             {"rule": "bare_number_outside_slot", "section": section_code, "block_index": index, "detail": text}
         )
@@ -114,7 +185,13 @@ def _audit_block(db, section_code: str, index: int, block: dict, offered_facts, 
             continue
         violations.extend(_audit_statement_ref(db, section_code, index, sid))
 
-    if text.strip() and not declared_evidence:
+    # Prompt (app/generation/llm.py) explicite mowi modelowi, ze
+    # evidence_refs LUB statement_refs wystarcza jako dowod bloku - kod tu
+    # sprawdzal dotad WYLACZNIE evidence_refs, ignorujac statement_refs, co
+    # falszywie oznaczalo prawie kazdy akapit sekcji statement-based jako
+    # "bez dowodu" mimo poprawnie wypelnionych statement_refs (znalezione
+    # 2026-08-14, patrz docs/plans).
+    if text.strip() and not declared_evidence and not declared_statements:
         violations.append(
             {"rule": "factual_block_without_evidence", "section": section_code, "block_index": index, "detail": text}
         )

@@ -35,10 +35,14 @@ from app.indexing.qdrant_client import get_client
 
 # 8 bylo zbyt malo w praktyce (empirycznie na golden-set faktach z Etapu B) -
 # blok z jedynym approved faktem dla temperatura_kielkowania wypadal na
-# pozycji ~10; falszywe trafienia poza 20 sa nieszkodliwe (odsiewa je
+# pozycji ~10; falszywe trafienia poza limitem sa nieszkodliwe (odsiewa je
 # grounding przez eligible_facts - trafienie bez powiazanego faktu po prostu
-# nie tworzy wpisu w kontekscie).
-TOP_K = 20
+# nie tworzy wpisu w kontekscie). Podniesione 20->45 (2026-08-13, decyzja
+# uzytkownika) - przy 20 sekcje "general"/bez required_topics czesto miescily
+# tylko 1-2 zdania (za malo tekstu, patrz docs/plans) - szersze wyszukiwanie
+# daje wiecej materialu do napisania, bez zmiany zasad bezpieczenstwa
+# (audyt/grounding bez zmian).
+TOP_K = 45
 
 
 @dataclass

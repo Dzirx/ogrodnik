@@ -117,6 +117,102 @@ def test_render_document_substitutes_value_and_appends_marker(scenario):
     ]
 
 
+def test_render_document_shows_real_value_with_disclaimer_for_unverified_fact_ref(scenario):
+    """fact_ref oznaczony jako unverified (patrz docs/plans,
+    app/generation/audit.py::flag_unverified_blocks) - fakt istnieje, wiec
+    pokazujemy jego PRAWDZIWA wartosc, ale z jawna adnotacja, nie ogolnikowym
+    placeholderem ukrywajacym liczbe."""
+    db, fact_id, evidence_a_id, evidence_b_id, version_id = scenario
+    document_ir = {
+        "sections": [
+            {
+                "code": "temperature",
+                "status": "has_data",
+                "blocks": [
+                    {
+                        "type": "paragraph",
+                        "text_template": f"Zakres to {{{{FACT:f_{fact_id}}}}}.",
+                        "fact_refs": [f"f_{fact_id}"],
+                        "evidence_refs": [f"e_{evidence_a_id}"],
+                        "statement_refs": [],
+                        "needs_review": True,
+                        "unverified_fact_refs": [f"f_{fact_id}"],
+                    }
+                ],
+            }
+        ]
+    }
+
+    html, manifest = render_document(db, document_ir, {"temperature": "Temperatura"}, "Tytul")
+
+    assert "Zakres to 22°C (wartość niepotwierdzona). [Ź1]" in html
+
+
+def test_render_document_shows_missing_value_note_for_nonexistent_fact(scenario):
+    """fact_ref wskazujacy fakt, ktory w ogole nie istnieje (model wymyslil
+    ID) - nie ma zadnej prawdziwej wartosci do pokazania, tylko jawna
+    informacja o tym (nie surowy "{{FACT:...}}", nie crash)."""
+    db, fact_id, evidence_a_id, evidence_b_id, version_id = scenario
+    nonexistent_id = fact_id + 999999
+    document_ir = {
+        "sections": [
+            {
+                "code": "temperature",
+                "status": "has_data",
+                "blocks": [
+                    {
+                        "type": "paragraph",
+                        "text_template": f"Zakres to {{{{FACT:f_{nonexistent_id}}}}}.",
+                        "fact_refs": [f"f_{nonexistent_id}"],
+                        "evidence_refs": [f"e_{evidence_a_id}"],
+                        "statement_refs": [],
+                        "needs_review": True,
+                        "unverified_fact_refs": [f"f_{nonexistent_id}"],
+                    }
+                ],
+            }
+        ]
+    }
+
+    html, manifest = render_document(db, document_ir, {"temperature": "Temperatura"}, "Tytul")
+
+    assert "Zakres to (brak takiej wartości w źródłach). [Ź1]" in html
+    assert "{{FACT:" not in html
+
+
+def test_render_document_builds_marker_from_statement_ref_evidence(scenario):
+    """statement_refs sa dowodem rownie legalny jak evidence_refs (patrz
+    app/generation/audit.py::_audit_block, decyzja 2026-08-14) - blok, ktory
+    deklaruje TYLKO statement_refs (bez evidence_refs), powinien mimo to
+    dostac marker/wpis w "Zrodla i dowody", wziety z evidence_id statementu."""
+    db, fact_id, evidence_a_id, evidence_b_id, version_id = scenario
+    fact = db.get(Fact, fact_id)
+    statement_id = fact.source_statement_id
+    document_ir = {
+        "sections": [
+            {
+                "code": "sec",
+                "status": "has_data",
+                "blocks": [
+                    {
+                        "type": "paragraph",
+                        "text_template": "Tresc oparta na statemencie.",
+                        "fact_refs": [],
+                        "evidence_refs": [],
+                        "statement_refs": [f"s_{statement_id}"],
+                    }
+                ],
+            }
+        ]
+    }
+
+    html, manifest = render_document(db, document_ir, {"sec": "Sekcja"}, "Tytul")
+
+    assert "Tresc oparta na statemencie. [Ź1]" in html
+    assert manifest["markers"][0]["marker"] == 1
+    assert manifest["markers"][0]["quote"] == "cytat A"  # evidence_a - powiazany ze statementem w fixture
+
+
 def test_render_document_shares_marker_for_repeated_evidence_and_increments_for_new(scenario):
     db, fact_id, evidence_a_id, evidence_b_id, version_id = scenario
     document_ir = {
