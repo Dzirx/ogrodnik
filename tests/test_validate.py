@@ -28,11 +28,14 @@ def test_find_quote_offsets_empty_quote_returns_none():
     assert find_quote_offsets("", "jakis tekst") is None
 
 
-def test_validate_statement_rejects_quote_not_in_block():
+def test_validate_statement_accepts_quote_not_in_block_when_no_number():
+    """Decyzja produktowa (2026-08-13): kontrola redaktora zostaje wylacznie
+    dla liczb - fakt bez liczby (value_text) juz nie jest blokowany
+    niezgodnoscia cytatu (patrz docs/plans)."""
     statement = {"evidence_quote": "wymyslony cytat", "number_candidate_index": None}
     ok, reason, offsets = validate_statement(statement, [], None, "zupelnie inny tekst blogu")
-    assert ok is False
-    assert "cytatem" in reason
+    assert ok is True
+    assert reason is None
     assert offsets is None
 
 
@@ -68,10 +71,11 @@ def test_validate_statement_rejects_genuinely_different_unit():
     assert "jednostka" in reason
 
 
-def test_validate_statement_without_number_candidate_only_checks_quote():
+def test_validate_statement_without_number_candidate_is_always_accepted():
     statement = {"evidence_quote": "opinia bez liczby", "number_candidate_index": None}
     ok, reason, offsets = validate_statement(statement, [], None, "to jest opinia bez liczby w tekscie")
     assert ok is True
+    assert offsets is not None  # cytat sie znalazl, ale i tak nie blokowalby gdyby nie
 
 
 def test_validate_statement_accepts_number_match_even_when_quote_mismatches():

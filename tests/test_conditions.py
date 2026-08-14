@@ -108,7 +108,12 @@ def test_known_alias_maps_immediately(workspace_with_dimension):
     assert statement.conditions_json["context_signature"] == "growing_system=under_cover"
 
 
-def test_unknown_phrase_creates_one_candidate_and_one_review_task(workspace_with_dimension):
+def test_unknown_phrase_under_approved_dimension_is_approved_and_mapped_without_review(workspace_with_dimension):
+    """Decyzja produktowa (2026-08-13): kontrola redaktora zostaje wylacznie
+    dla liczb - nowa wartosc warunku pod JUZ ZATWIERDZONYM wymiarem jest od
+    razu approved i mapped, bez condition_review. Mirror analogicznej zmiany
+    dla pojec (_resolve_concept). Kontrastuje z test_new_prefix_creates_candidate_dimension
+    nizej, gdzie wymiar sam jest jeszcze candidate."""
     db, workspace_id, dimension_id, value_id = workspace_with_dimension
     statement_a = _make_statement(
         db, workspace_id,
@@ -122,19 +127,19 @@ def test_unknown_phrase_creates_one_candidate_and_one_review_task(workspace_with
     resolve_conditions(db, workspace_id, statement_a)
     resolve_conditions(db, workspace_id, statement_b)
 
-    assert statement_a.conditions_json["context_state"] == "unknown"
-    assert statement_a.conditions_json["items"][0]["mapping_status"] == "unmapped"
+    assert statement_a.conditions_json["context_state"] == "complete"
+    assert statement_a.conditions_json["items"][0]["mapping_status"] == "mapped"
 
-    candidates = db.query(ConditionValue).filter_by(dimension_id=dimension_id, status="candidate").all()
-    assert len(candidates) == 1  # ta sama fraza -> jeden kandydat, nie dwa
+    candidates = db.query(ConditionValue).filter_by(dimension_id=dimension_id, status="approved").all()
+    new_candidates = [c for c in candidates if c.id != value_id]  # bez seedowego "under_cover" z fixture
+    assert len(new_candidates) == 1  # ta sama fraza w dwoch statementach -> jeden wiersz, nie dwa
 
-    candidate_ids = [v.id for v in candidates]
     tasks = (
         db.query(ReviewTask)
-        .filter(ReviewTask.target_type == "condition_value", ReviewTask.target_id.in_(candidate_ids))
+        .filter(ReviewTask.target_type == "condition_value", ReviewTask.target_id == new_candidates[0].id)
         .all()
     )
-    assert len(tasks) == 1  # jeden review_task per fraza, nie per statement
+    assert len(tasks) == 0  # bez recznej weryfikacji - kategoryzacja oddana AI
 
 
 def test_very_long_raw_text_does_not_break_code_length_limit(workspace_with_dimension):
@@ -183,11 +188,16 @@ def test_new_prefix_creates_candidate_dimension(workspace_with_dimension):
     # item["dimension"] jest oczyszczony z prefiksu "new:" - inaczej ten
     # prefiks trwale zanieczyszczalby context_signature (patrz docs/plans).
     assert statement.conditions_json["items"][0]["dimension"] == "choroba_grzybowa"
-    assert statement.conditions_json["context_state"] == "unknown"  # nowa wartosc = kandydat, nie mapped
+    # Wymiar sam jest jeszcze candidate - mimo ze wartosc pod nim dostaje
+    # status="approved" (patrz nizej), NIE jest uznawana za mapped, dopóki
+    # ktos nie zatwierdzi samego wymiaru (patrz docs/plans - to swiadome
+    # ograniczenie zakresu decyzji "kontrola tylko dla liczb", zeby nie
+    # zacementowac po cichu potencjalnie zduplikowanego/smieciowego wymiaru).
+    assert statement.conditions_json["context_state"] == "unknown"
 
     candidate = db.query(ConditionValue).filter_by(dimension_id=new_dim.id).one()
-    task = db.query(ReviewTask).filter_by(target_type="condition_value", target_id=candidate.id).one()
-    assert task.status == "open"
+    assert candidate.status == "approved"
+    assert db.query(ReviewTask).filter_by(target_type="condition_value", target_id=candidate.id).count() == 0
 
     _delete_review_tasks_for_dimension(db, new_dim.id)
     db.query(ConditionValue).filter_by(dimension_id=new_dim.id).delete()

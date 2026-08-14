@@ -131,10 +131,10 @@ def test_process_block_persists_statement_and_fact_from_valid_llm_response(scena
     assert fact.original_value_json == {"type": "range", "min": 6.0, "max": 6.5, "unit": "pH"}
 
 
-def test_process_block_with_bad_quote_and_no_number_creates_pending_review_and_task(scenario, monkeypatch):
-    """Fakt BEZ liczby (value_text) nie ma deterministycznego zastepnika dla
-    kontroli cytatu - dla niego cytat zostaje jedyna linia obrony, bez zmian
-    (patrz docs/plans). Kontrastuje z testem nizej, gdzie fakt Z LICZBA
+def test_process_block_with_bad_quote_and_no_number_is_candidate_without_review(scenario, monkeypatch):
+    """Fakt BEZ liczby (value_text) - decyzja produktowa (2026-08-13): cytat
+    juz nie blokuje ani tego przypadku, kontrola redaktora zostaje wylacznie
+    dla liczb (patrz docs/plans). Mirror testu nizej, gdzie fakt Z LICZBA
     przechodzi mimo niezgodnego cytatu."""
     db, workspace_id, subject, block, run = scenario
     fake_response = {
@@ -156,11 +156,12 @@ def test_process_block_with_bad_quote_and_no_number_creates_pending_review_and_t
     pipeline_module.process_block(db, block, run, known_concepts=[], known_dimensions=[], default_subject=subject, workspace_id=workspace_id)
 
     statement = db.query(SourceStatement).filter_by(source_version_id=block.section.source_version_id).one()
-    assert statement.status == "pending_review"
-    assert statement.review_reason is not None
+    assert statement.status == "candidate"
+    assert statement.review_reason is None
+    assert db.query(ReviewTask).filter_by(target_type="source_statement", target_id=statement.id).count() == 0
 
-    task = db.query(ReviewTask).filter_by(task_type="extraction_review", target_id=statement.id).one()
-    assert task.status == "open"
+    fact = db.query(Fact).filter_by(source_statement_id=statement.id).one()
+    assert fact.status == "candidate"
 
 
 def test_process_block_with_bad_quote_but_valid_number_is_approved(scenario, monkeypatch):
@@ -196,7 +197,9 @@ def test_process_block_with_bad_quote_but_valid_number_is_approved(scenario, mon
     assert fact.status == "candidate"
 
 
-def test_process_block_proposes_new_concept_as_candidate(scenario, monkeypatch):
+def test_process_block_proposes_new_concept_as_approved(scenario, monkeypatch):
+    """Decyzja produktowa (2026-08-13): kategoryzacja pojec oddana AI - nowy
+    koncept jest od razu approved, bez concept_review (patrz docs/plans)."""
     db, workspace_id, subject, block, run = scenario
     fake_response = {
         "statements": [
@@ -217,17 +220,15 @@ def test_process_block_proposes_new_concept_as_candidate(scenario, monkeypatch):
     pipeline_module.process_block(db, block, run, known_concepts=[], known_dimensions=[], default_subject=subject, workspace_id=workspace_id)
 
     new_concept = db.query(Concept).filter_by(workspace_id=workspace_id, code="cos_nowego").one()
-    assert new_concept.status == "candidate"  # nie automatycznie globalny wpis slownikowy (§6.2)
+    assert new_concept.status == "approved"
 
-    task = db.query(ReviewTask).filter_by(task_type="concept_review", target_type="concept", target_id=new_concept.id).one()
-    assert task.status == "open"
+    assert db.query(ReviewTask).filter_by(task_type="concept_review", target_type="concept", target_id=new_concept.id).count() == 0
 
 
-def test_process_block_second_occurrence_of_new_concept_does_not_duplicate_task(scenario, monkeypatch):
+def test_process_block_second_occurrence_of_new_concept_does_not_duplicate_row(scenario, monkeypatch):
     """Ta sama etykieta "new:" w dwoch wywolaniach ekstrakcji na tym samym
-    bloku musi trafic w ten sam Concept (istniejacy juz kod) i NIE stworzyc
-    drugiego ReviewTask - mirror test_unknown_phrase_creates_one_candidate_and_one_review_task
-    dla warunkow."""
+    bloku musi trafic w ten sam Concept (dedup przez dokladny kod, sciezka 2
+    w _resolve_concept - niezalezny od statusu approved/candidate)."""
     db, workspace_id, subject, block, run = scenario
     fake_response = {
         "statements": [
@@ -250,8 +251,6 @@ def test_process_block_second_occurrence_of_new_concept_does_not_duplicate_task(
 
     concepts = db.query(Concept).filter_by(workspace_id=workspace_id, code="cos_nowego").all()
     assert len(concepts) == 1
-    tasks = db.query(ReviewTask).filter_by(task_type="concept_review", target_type="concept", target_id=concepts[0].id).all()
-    assert len(tasks) == 1
 
 
 def test_process_block_maps_to_concept_via_confirmed_alias(scenario, monkeypatch):

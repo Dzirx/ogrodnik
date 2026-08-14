@@ -40,21 +40,19 @@ def validate_statement(
 ) -> tuple[bool, str | None, tuple[int, int] | None]:
     """Zwraca (ok, review_reason, quote_offsets_w_current_text).
 
-    Cytat NIE blokuje zatwierdzenia, gdy statement wskazuje na liczbe
-    (number_candidate_index) - liczba+jednostka sa juz sprawdzane
-    deterministycznie (number_candidates pochodzi z regexu na tekscie
-    bloku, niezaleznie od AI), a to jest ostatnia linia obrony przed
-    zla liczba w materiale, nie zgodnosc calego cytatu (podatna na
-    artefakty PDF/parafraze AI, patrz docs/plans). Dla faktow BEZ liczby
-    (value_text, np. "podloze"=ziemia ogrodowa) nie istnieje analogiczne
-    sprawdzenie - dla nich cytat zostaje jedyna linia obrony, bez zmian.
+    Cytat NIE blokuje zatwierdzenia - dla faktow z liczba (number_candidate_index)
+    liczba+jednostka sa juz sprawdzane deterministycznie (number_candidates
+    pochodzi z regexu na tekscie bloku, niezaleznie od AI); dla faktow BEZ
+    liczby (value_text, np. "podloze"=ziemia ogrodowa) nie istnieje analogiczne
+    sprawdzenie, ale decyzja produktowa (2026-08-13) jest ufac ekstrakcji AI
+    tez w tym przypadku - niezgodnosc calego cytatu (podatna na artefakty
+    PDF/parafraze AI) juz nie blokuje. Kontrola redaktora zostaje wylacznie
+    dla liczb.
     """
     offsets = find_quote_offsets(statement["evidence_quote"], current_text)
 
     idx = statement.get("number_candidate_index")
     if idx is None:
-        if offsets is None:
-            return False, "evidence_quote nie jest cytatem z biezacego bloku", None
         return True, None, offsets
 
     matching = next((c for c in number_candidates if c.index == idx), None)

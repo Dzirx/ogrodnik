@@ -13,7 +13,10 @@ from app.worker.queue import ingest_queue
 from app.extraction.compare import compare_facts
 from app.extraction.decisions import approve_fact
 from app.extraction.decisions import auto_approve_facts_with_verified_number
+from app.extraction.decisions import auto_approve_pending_concepts
+from app.extraction.decisions import auto_approve_pending_condition_values
 from app.extraction.decisions import auto_approve_qualitative_statements
+from app.extraction.decisions import auto_approve_text_value_facts
 from app.extraction.decisions import backfill_concept_review_tasks
 from app.extraction.decisions import backfill_evidence_status
 from app.extraction.decisions import decide as decide_review_task
@@ -237,6 +240,24 @@ def auto_approve_facts_with_verified_number_cmd(args: argparse.Namespace) -> int
     return 0
 
 
+def auto_approve_text_value_facts_cmd(args: argparse.Namespace) -> int:
+    updated = auto_approve_text_value_facts()
+    print(f"auto-approve-text-value-facts: zatwierdzono {updated} faktow")
+    return 0
+
+
+def auto_approve_pending_concepts_cmd(args: argparse.Namespace) -> int:
+    updated = auto_approve_pending_concepts()
+    print(f"auto-approve-pending-concepts: zatwierdzono {updated} pojec")
+    return 0
+
+
+def auto_approve_pending_condition_values_cmd(args: argparse.Namespace) -> int:
+    result = auto_approve_pending_condition_values()
+    print(f"auto-approve-pending-condition-values: {result}")
+    return 0
+
+
 def backfill_concept_review_cmd(args: argparse.Namespace) -> int:
     result = backfill_concept_review_tasks(min_fact_count=args.min_facts)
     print(f"backfill-concept-review: {result}")
@@ -384,6 +405,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Jednorazowo zatwierdza fakty z poprawna liczba+jednostka, ale niezgodnym cytatem (patrz docs/plans)",
     )
     p_auto_approve_facts.set_defaults(func=auto_approve_facts_with_verified_number_cmd)
+
+    p_auto_approve_text_facts = sub.add_parser(
+        "auto-approve-text-value-facts",
+        help="Jednorazowo zatwierdza fakty bez liczby (value_text) niezaleznie od zgodnosci cytatu (patrz docs/plans)",
+    )
+    p_auto_approve_text_facts.set_defaults(func=auto_approve_text_value_facts_cmd)
+
+    p_auto_approve_concepts = sub.add_parser(
+        "auto-approve-pending-concepts",
+        help="Jednorazowo zatwierdza wszystkie candidate Concept - kategoryzacja pojec oddana AI (patrz docs/plans)",
+    )
+    p_auto_approve_concepts.set_defaults(func=auto_approve_pending_concepts_cmd)
+
+    p_auto_approve_condition_values = sub.add_parser(
+        "auto-approve-pending-condition-values",
+        help="Jednorazowo zatwierdza candidate ConditionValue pod juz zatwierdzonym wymiarem i ponownie rozwiazuje warunki (patrz docs/plans)",
+    )
+    p_auto_approve_condition_values.set_defaults(func=auto_approve_pending_condition_values_cmd)
 
     p_backfill_concepts = sub.add_parser(
         "backfill-concept-review",

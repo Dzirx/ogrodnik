@@ -13,7 +13,6 @@ from app.db.models import (
     ConditionDimension,
     ConditionValue,
     Fact,
-    ReviewTask,
     SourceStatement,
     SourceVersion,
 )
@@ -127,27 +126,28 @@ def _resolve_or_create_candidate(
         db.query(ConditionValue).filter_by(dimension_id=dimension.id, code=candidate_code).one_or_none()
     )
     if candidate_value is None:
+        # Decyzja produktowa (2026-08-13): kontrola redaktora zostaje
+        # wylacznie dla liczb - nowa wartosc warunku (bez liczby) jest od
+        # razu approved, bez condition_review. Mirror _resolve_concept w
+        # pipeline.py. Nie dotyczy to samego wymiaru - patrz `mapped` nizej.
         candidate_value = ConditionValue(
             dimension_id=dimension.id,
             code=candidate_code,
             label=raw_text.strip()[:255],
-            status="candidate",
+            status="approved",
         )
         db.add(candidate_value)
         db.flush()
-        db.add(
-            ReviewTask(
-                task_type="condition_review",
-                target_type="condition_value",
-                target_id=candidate_value.id,
-                question_json={"dimension": dimension.code, "raw_text": raw_text.strip()},
-            )
-        )
-        db.flush()  # sesja ma autoflush=False - bez tego review_task jest
-        # niewidoczny dla zapytan w tej samej, jeszcze nie zacommitowanej
-        # transakcji (nie wplywa na trwaly zapis, tylko na odczyt "w trakcie").
 
-    return candidate_value, False, dimension.code
+    # `mapped` wymaga TEZ zatwierdzonego wymiaru, nie tylko wartosci - gdy
+    # wymiar jest wciaz "candidate" (dopiero co utworzony przez "new:", patrz
+    # branch wyzej), wartosc mimo statusu approved NIE jest uznawana za mapped
+    # - context_state zostaje "unknown", tak jak dzis. Bez tego auto-zatwierdzenie
+    # wartosci pod jeszcze niezweryfikowanym (potencjalnie zduplikowanym/
+    # smieciowym, patrz docs/plans) wymiarem po cichu wciagaloby go do uzycia
+    # w porownaniach/generowaniu materialu.
+    mapped = candidate_value.status == "approved" and dimension.status == "approved"
+    return candidate_value, mapped, dimension.code
 
 
 def _candidate_code(normalized_text: str) -> str:

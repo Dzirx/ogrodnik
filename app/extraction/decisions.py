@@ -17,6 +17,7 @@ from datetime import datetime
 from app.db.base import SessionLocal
 from app.db.models import (
     ConditionAlias,
+    ConditionDimension,
     ConditionValue,
     Concept,
     ConceptAlias,
@@ -28,8 +29,10 @@ from app.db.models import (
     FactEvidence,
     ReviewTask,
     SourceStatement,
+    SourceVersion,
 )
 from app.extraction.compare import compare_facts, effective_signature
+from app.extraction.conditions import resolve_conditions
 from app.extraction.validate import normalize_unit
 
 _HAS_DIGIT_RE = re.compile(r"\d")
@@ -619,6 +622,205 @@ def auto_approve_facts_with_verified_number() -> int:
 
         db.commit()
         return updated
+    finally:
+        db.close()
+
+
+_BAD_QUOTE_NO_NUMBER_REASON = "evidence_quote nie jest cytatem z biezacego bloku"
+
+
+def auto_approve_text_value_facts() -> int:
+    """Jednorazowa korekta danych (nie migracja schematu) - przed zmiana w
+    app/extraction/validate.py (patrz docs/plans, decyzja produktowa
+    2026-08-13: kontrola redaktora zostaje wylacznie dla liczb), statementy
+    BEZ liczby (idx is None w validate_statement) z niezgodnym cytatem
+    (artefakt PDF/parafraza AI) i tak szly do pending_review - to byl jedyny
+    pozostajacy przypadek, dla ktorego cytat blokowal. Filtruje po
+    SourceStatement.review_reason (nie po Fact.original_value_json jak
+    auto_approve_facts_with_verified_number) - ten dokladny tekst jest
+    zapisywany WYLACZNIE w branchu "idx is None" walidatora, wiec lapie
+    tez statementy bez zadnego powiazanego Fact (concept_code=None z LLM -
+    fact nigdy nie powstal, ale statement i tak czekal w kolejce). Idempotentna."""
+    db = SessionLocal()
+    try:
+        statements = (
+            db.query(SourceStatement)
+            .filter(
+                SourceStatement.status.in_(["candidate", "pending_review"]),
+                SourceStatement.review_reason == _BAD_QUOTE_NO_NUMBER_REASON,
+            )
+            .all()
+        )
+        updated = 0
+        for statement in statements:
+            statement.status = "approved"
+            statement.review_reason = None
+
+            if statement.evidence_id is not None:
+                evidence = db.get(Evidence, statement.evidence_id)
+                if evidence is not None:
+                    evidence.evidence_status = "approved"
+
+            for fact in db.query(Fact).filter_by(source_statement_id=statement.id).all():
+                fact.status = "approved"
+                fact.review_reason = None
+
+            open_task = (
+                db.query(ReviewTask)
+                .filter_by(
+                    task_type="extraction_review",
+                    target_type="source_statement",
+                    target_id=statement.id,
+                    status="open",
+                )
+                .one_or_none()
+            )
+            if open_task is not None:
+                open_task.status = "resolved"
+                open_task.resolved_at = datetime.utcnow()
+
+            db.add(
+                Decision(
+                    task_id=open_task.id if open_task is not None else None,
+                    decision_type="auto_approve_text_value_fact",
+                    payload_json={"source_statement_id": statement.id},
+                    decided_by="system",
+                    note="statement bez liczby - niezgodnosc cytatu (artefakt/parafraza) nie blokuje, kontrola zostaje tylko dla liczb",
+                )
+            )
+            updated += 1
+
+        db.commit()
+        return updated
+    finally:
+        db.close()
+
+
+def auto_approve_pending_concepts() -> int:
+    """Jednorazowa korekta danych (nie migracja schematu) - przed zmiana w
+    app/extraction/pipeline.py::_resolve_concept (patrz docs/plans, decyzja
+    produktowa 2026-08-13: kontrola redaktora zostaje wylacznie dla liczb,
+    kategoryzacja pojec jest oddana AI), nowe pojecia utykaly w 'candidate'
+    czekajac na concept_review, ktory nikt nie kliknal (110 z faktami + 226
+    bez faktow). Zatwierdza WSZYSTKIE candidate Concept, niezaleznie od
+    liczby faktow - po usunieciu kontroli nie ma powodu rozny traktowac
+    pustych konceptow. Idempotentna."""
+    db = SessionLocal()
+    try:
+        concepts = db.query(Concept).filter_by(status="candidate").all()
+        updated = 0
+        for concept in concepts:
+            concept.status = "approved"
+
+            open_task = (
+                db.query(ReviewTask)
+                .filter_by(
+                    task_type="concept_review",
+                    target_type="concept",
+                    target_id=concept.id,
+                    status="open",
+                )
+                .one_or_none()
+            )
+            if open_task is not None:
+                open_task.status = "resolved"
+                open_task.resolved_at = datetime.utcnow()
+
+            db.add(
+                Decision(
+                    task_id=open_task.id if open_task is not None else None,
+                    decision_type="auto_approve_pending_concept",
+                    payload_json={"concept_id": concept.id, "label": concept.label},
+                    decided_by="system",
+                    note="kategoryzacja pojec oddana AI - kontrola redaktora zostaje tylko dla liczb",
+                )
+            )
+            updated += 1
+
+        db.commit()
+        return updated
+    finally:
+        db.close()
+
+
+def auto_approve_pending_condition_values() -> dict:
+    """Jednorazowa korekta danych (nie migracja schematu) - przed zmiana w
+    app/extraction/conditions.py::_resolve_or_create_candidate (patrz
+    docs/plans, decyzja produktowa 2026-08-13: kontrola redaktora zostaje
+    wylacznie dla liczb, ta sama zasada co dla pojec), nowe wartosci warunkow
+    utykaly w 'candidate' czekajac na condition_review (168 otwartych).
+
+    Zatwierdza TYLKO wartosci pod juz zatwierdzonym wymiarem
+    (ConditionDimension.status='approved') - wartosci pod wciaz-candidate
+    wymiarem (wiadomo, ze 24 z 27 istniejacych wymiarow to duplikaty/smiec,
+    patrz docs/plans) zostaja NIETKNIETE, ich zadania zostaja otwarte - to
+    swiadome ograniczenie zakresu (sprzatanie samych wymiarow to osobna,
+    jeszcze niepodjeta decyzja), nie efekt uboczny.
+
+    ConditionValue.status nie wystarczy - SourceStatement/Fact.conditions_json
+    zapisane przy ekstrakcji maja zamrozony context_state='unknown' z czasu,
+    gdy wartosc byla jeszcze candidate; effective_signature() (compare.py,
+    uzywane rowniez przez app/generation/eligibility.py) czyta ten zapisany
+    stan, nie zywy status ConditionValue - bez ponownego rozwiazania te
+    statementy/facts zostalyby zablokowane dla generowania na zawsze mimo
+    zamknietego zadania. Druga faza tej funkcji wiec ponownie rozwiazuje
+    WSZYSTKIE SourceStatement z context_state='unknown' (nie tylko
+    candidate/pending_review - juz approved Fact mogl miec ten sam problem).
+
+    Nie zatwierdza samych SourceStatement/Fact (patrz auto_approve_qualitative_statements/
+    _with_verified_number/_text_value_facts - trzeba je odpalic ponownie PO
+    tej funkcji, zeby zmiescic nowo odblokowane statementy do approved).
+    Idempotentna."""
+    db = SessionLocal()
+    try:
+        values = (
+            db.query(ConditionValue)
+            .join(ConditionDimension, ConditionDimension.id == ConditionValue.dimension_id)
+            .filter(ConditionValue.status == "candidate", ConditionDimension.status == "approved")
+            .all()
+        )
+        approved_values = 0
+        for value in values:
+            value.status = "approved"
+
+            open_task = (
+                db.query(ReviewTask)
+                .filter_by(
+                    task_type="condition_review",
+                    target_type="condition_value",
+                    target_id=value.id,
+                    status="open",
+                )
+                .one_or_none()
+            )
+            if open_task is not None:
+                open_task.status = "resolved"
+                open_task.resolved_at = datetime.utcnow()
+
+            db.add(
+                Decision(
+                    task_id=open_task.id if open_task is not None else None,
+                    decision_type="auto_approve_pending_condition_value",
+                    payload_json={"condition_value_id": value.id, "label": value.label},
+                    decided_by="system",
+                    note="wartosc warunku bez liczby pod juz zatwierdzonym wymiarem - kategoryzacja oddana AI",
+                )
+            )
+            approved_values += 1
+
+        reresolved_statements = 0
+        for statement in db.query(SourceStatement).all():
+            conditions = statement.conditions_json or {}
+            if conditions.get("context_state") != "unknown":
+                continue
+            version = db.get(SourceVersion, statement.source_version_id)
+            if version is None:
+                continue
+            resolve_conditions(db, version.source.workspace_id, statement)
+            reresolved_statements += 1
+
+        db.commit()
+        return {"approved_values": approved_values, "reresolved_statements": reresolved_statements}
     finally:
         db.close()
 

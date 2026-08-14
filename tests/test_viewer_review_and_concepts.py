@@ -2,7 +2,7 @@ from fastapi.testclient import TestClient
 
 from app.api.main import app
 from app.db.base import SessionLocal
-from app.db.models import ReviewTask
+from app.db.models import Concept, ReviewTask, Workspace
 
 client = TestClient(app)
 
@@ -20,10 +20,47 @@ def test_review_tasks_page_filters_by_type():
 
 
 def test_review_tasks_page_shows_concept_review():
-    response = client.get("/review-tasks", params={"task_type": "concept_review"})
-    assert response.status_code == 200
-    assert "concept_review" in response.text
-    assert "Nowe pojęcie" in response.text
+    # Od zmiany produktowej 2026-08-13 (_resolve_concept juz nie tworzy
+    # concept_review - kategoryzacja pojec oddana AI) pipeline nie generuje
+    # nowych zadan tego typu, a istniejacy backlog zostaje jednorazowo
+    # zamkniety przez auto_approve_pending_concepts() - bez wlasnej fixture
+    # ten test zalezalby od przypadkowego stanu bazy (patrz
+    # test_review_tasks_page_excludes_structure_review dla tego samego wzorca).
+    db = SessionLocal()
+    ws = Workspace(name="pytest-tmp-viewer-concept-review")
+    db.add(ws)
+    db.commit()
+    concept = Concept(
+        workspace_id=ws.id,
+        code="pytest_marker_concept_xyz",
+        label="PYTEST_CONCEPT_REVIEW_MARKER_XYZ",
+        data_type="text",
+        status="candidate",
+    )
+    db.add(concept)
+    db.commit()
+    task = ReviewTask(
+        task_type="concept_review",
+        target_type="concept",
+        target_id=concept.id,
+        question_json={"label": concept.label},
+    )
+    db.add(task)
+    db.commit()
+    task_id, concept_id = task.id, concept.id
+
+    try:
+        response = client.get("/review-tasks", params={"task_type": "concept_review"})
+        assert response.status_code == 200
+        assert "concept_review" in response.text
+        assert "Nowe pojęcie" in response.text
+        assert "PYTEST_CONCEPT_REVIEW_MARKER_XYZ" in response.text
+    finally:
+        db.query(ReviewTask).filter_by(id=task_id).delete()
+        db.query(Concept).filter_by(id=concept_id).delete()
+        db.query(Workspace).filter_by(id=ws.id).delete()
+        db.commit()
+        db.close()
 
 
 def test_review_tasks_page_excludes_structure_review():

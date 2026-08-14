@@ -22,10 +22,14 @@ from app.db.models import (
     Subject,
     Workspace,
 )
+from app.extraction.conditions import _candidate_code
 from app.extraction.decisions import (
     approve_fact,
     auto_approve_facts_with_verified_number,
+    auto_approve_pending_concepts,
+    auto_approve_pending_condition_values,
     auto_approve_qualitative_statements,
+    auto_approve_text_value_facts,
     backfill_concept_review_tasks,
     backfill_evidence_status,
     decide,
@@ -423,6 +427,126 @@ def test_backfill_concept_review_tasks_respects_min_fact_count_and_is_idempotent
     assert db.query(ReviewTask).filter_by(task_type="concept_review", target_type="concept", target_id=concept_with_fact.id).count() == 1
 
 
+def test_auto_approve_pending_concepts_approves_and_resolves_task(workspace):
+    db, workspace_id = workspace
+    concept, task, _ = _make_candidate_concept(db, workspace_id, "test_auto_approve_koncept")
+
+    updated = auto_approve_pending_concepts()
+
+    assert updated >= 1
+    db.refresh(concept)
+    db.refresh(task)
+    assert concept.status == "approved"
+    assert task.status == "resolved"
+    decision = db.query(Decision).filter_by(task_id=task.id).one()
+    assert decision.decision_type == "auto_approve_pending_concept"
+    assert decision.decided_by == "system"
+
+
+def test_auto_approve_pending_concepts_approves_concept_without_any_fact(workspace):
+    # decyzja produktowa 2026-08-13: kategoryzacja pojec oddana AI - pusty
+    # koncept (bez faktow) nie jest juz traktowany inaczej niz z faktami
+    # (kontrast z backfill_concept_review_tasks/min_fact_count powyzej, ktory
+    # rozdzielal "Krok A"/"Krok B" - ten rozdzial przestal miec sens, bo nie ma
+    # juz recznej weryfikacji, ktora trzeba by priorytetyzowac).
+    db, workspace_id = workspace
+    empty_concept = Concept(
+        workspace_id=workspace_id, code="balast_auto_approve_test", label="balast", data_type="text", status="candidate"
+    )
+    db.add(empty_concept)
+    db.commit()
+
+    auto_approve_pending_concepts()
+
+    db.refresh(empty_concept)
+    assert empty_concept.status == "approved"
+
+
+def _make_candidate_condition_value(
+    db, workspace_id, raw_text, dimension_code="test_growing_system", dimension_status="approved"
+):
+    """ConditionDimension + ConditionValue(candidate) + condition_review task
+    + SourceStatement z conditions_json context_state='unknown' odwolujacym
+    sie do tej wartosci (wzorem _make_candidate_concept) - do testow
+    auto_approve_pending_condition_values. Kod wartosci musi zgadzac sie z
+    _candidate_code (ten sam hash, ktory resolve_conditions policzy przy
+    ponownym rozwiazaniu), inaczej re-run stworzylby drugi, niezalezny
+    wiersz zamiast dopasowac ten istniejacy."""
+    dimension = ConditionDimension(workspace_id=workspace_id, code=dimension_code, label=dimension_code, status=dimension_status)
+    db.add(dimension)
+    db.commit()
+    value = ConditionValue(
+        dimension_id=dimension.id, code=_candidate_code(raw_text.strip().lower()), label=raw_text, status="candidate"
+    )
+    db.add(value)
+    db.commit()
+    task = ReviewTask(
+        task_type="condition_review", target_type="condition_value", target_id=value.id,
+        question_json={"dimension": dimension.code, "raw_text": raw_text},
+    )
+    db.add(task)
+    db.commit()
+
+    source = Source(workspace_id=workspace_id, kind="pdf_book", title="T", source_role="poradnik", rights_status="confirmed")
+    db.add(source)
+    db.commit()
+    version = SourceVersion(source_id=source.id, sha256="x", object_key="unused")
+    db.add(version)
+    db.commit()
+    statement = SourceStatement(
+        source_version_id=version.id, statement_kind="descriptive_fact", assertion_mode="is",
+        text="t", status="pending_review",
+        conditions_json={
+            "context_state": "unknown",
+            "items": [{"dimension": dimension.code, "value": None, "raw_text": raw_text, "mapping_status": "unmapped"}],
+        },
+    )
+    db.add(statement)
+    db.commit()
+    return dimension, value, task, statement
+
+
+def test_auto_approve_pending_condition_values_approves_value_and_reresolves_statement(workspace):
+    db, workspace_id = workspace
+    dimension, value, task, statement = _make_candidate_condition_value(db, workspace_id, "pod nowa fraza testowa")
+
+    result = auto_approve_pending_condition_values()
+
+    assert result["approved_values"] >= 1
+    assert result["reresolved_statements"] >= 1
+    db.refresh(value)
+    db.refresh(task)
+    db.refresh(statement)
+    assert value.status == "approved"
+    assert task.status == "resolved"
+    assert statement.conditions_json["context_state"] == "complete"
+    assert statement.conditions_json["items"][0]["mapping_status"] == "mapped"
+    decision = db.query(Decision).filter_by(task_id=task.id).one()
+    assert decision.decision_type == "auto_approve_pending_condition_value"
+    assert decision.decided_by == "system"
+
+
+def test_auto_approve_pending_condition_values_skips_value_under_candidate_dimension(workspace):
+    """Wymiar sam jest jeszcze candidate (jak po utworzeniu przez "new:") -
+    wartosc pod nim NIE jest dotykana, mimo ze technicznie nie ma liczby -
+    to swiadome ograniczenie zakresu (sprzatanie 27 wymiarow to osobna
+    decyzja, patrz docs/plans), nie efekt uboczny do naprawienia."""
+    db, workspace_id = workspace
+    dimension, value, task, statement = _make_candidate_condition_value(
+        db, workspace_id, "fraza pod niezatwierdzonym wymiarem",
+        dimension_code="test_candidate_dimension", dimension_status="candidate",
+    )
+
+    auto_approve_pending_condition_values()
+
+    db.refresh(value)
+    db.refresh(task)
+    db.refresh(statement)
+    assert value.status == "candidate"
+    assert task.status == "open"
+    assert statement.conditions_json["context_state"] == "unknown"
+
+
 def test_list_review_tasks_filters_by_type_and_status(workspace):
     # limit duzy, bo w dev DB juz sa setki prawdziwych extraction_review z
     # rzeczywistych ekstrakcji - domyslny limit CLI (20, najstarsze najpierw)
@@ -514,7 +638,14 @@ def test_auto_approve_qualitative_statements_skips_statement_with_digit(workspac
     assert task.status == "open"
 
 
-def _make_numeric_fact(db, workspace_id, value_json, canonical_unit, status="pending_review"):
+def _make_numeric_fact(
+    db,
+    workspace_id,
+    value_json,
+    canonical_unit,
+    status="pending_review",
+    review_reason="evidence_quote nie jest cytatem z biezacego bloku",
+):
     """Fakt Z LICZBA (original_value_json typu scalar/range/ratio), z
     powiazanym Concept (do sprawdzenia jednostki) i otwartym ReviewTask -
     inaczej niz _make_source_statement_with_fact, ktory ma zahardkodowany
@@ -538,14 +669,14 @@ def _make_numeric_fact(db, workspace_id, value_json, canonical_unit, status="pen
         source_version_id=version.id, statement_kind="descriptive_fact", assertion_mode="is",
         text="cytat ktory nie zgadza sie z blokiem", evidence_id=evidence.id,
         conditions_json={"context_state": "not_stated", "items": []}, status=status,
-        review_reason="evidence_quote nie jest cytatem z biezacego bloku",
+        review_reason=review_reason,
     )
     db.add(statement)
     db.commit()
     fact = Fact(
         source_statement_id=statement.id, concept_id=concept.id, original_value_json=value_json,
         conditions_json={"context_state": "not_stated", "items": []}, status=status,
-        review_reason="evidence_quote nie jest cytatem z biezacego bloku",
+        review_reason=review_reason,
     )
     db.add(fact)
     db.commit()
@@ -599,6 +730,56 @@ def test_auto_approve_facts_with_verified_number_skips_text_value(workspace):
     )
 
     auto_approve_facts_with_verified_number()
+
+    db.refresh(statement)
+    db.refresh(fact)
+    assert statement.status == "pending_review"
+    assert fact.status == "pending_review"
+
+
+def test_auto_approve_text_value_facts_approves_text_value(workspace):
+    """Dopelnienie auto_approve_facts_with_verified_number - decyzja
+    produktowa 2026-08-13: kontrola redaktora zostaje wylacznie dla liczb,
+    fakty bez liczby (value_text) tez juz nie sa blokowane niezgodnym
+    cytatem."""
+    db, workspace_id = workspace
+    statement, fact, task = _make_numeric_fact(
+        db, workspace_id, {"type": "text", "value": "ziemia ogrodowa"}, canonical_unit=None,
+    )
+
+    updated = auto_approve_text_value_facts()
+
+    assert updated >= 1
+    db.refresh(statement)
+    db.refresh(fact)
+    db.refresh(task)
+    assert statement.status == "approved"
+    assert fact.status == "approved"
+    assert task.status == "resolved"
+    evidence = db.get(Evidence, statement.evidence_id)
+    assert evidence.evidence_status == "approved"
+    decision = db.query(Decision).filter_by(task_id=task.id).one()
+    assert decision.decision_type == "auto_approve_text_value_fact"
+    assert decision.decided_by == "system"
+
+
+def test_auto_approve_text_value_facts_skips_genuine_unit_mismatch(workspace):
+    """Filtr auto_approve_text_value_facts to review_reason zapisywany
+    WYLACZNIE w branchu "idx is None" walidatora (patrz
+    app/extraction/validate.py) - realny fakt liczbowy blokowany
+    niezgodnoscia jednostki ma inny review_reason i nie moze byc tu
+    zatwierdzony (to zadanie zostaje dla czlowieka, kontrola dla liczb
+    zostaje bez zmian)."""
+    db, workspace_id = workspace
+    statement, fact, task = _make_numeric_fact(
+        db,
+        workspace_id,
+        {"type": "range", "min": 2.0, "max": 3.0, "unit": "mm"},
+        canonical_unit="degC",
+        review_reason="jednostka kandydata 'mm' != jednostka koncepcji 'degC'",
+    )
+
+    auto_approve_text_value_facts()
 
     db.refresh(statement)
     db.refresh(fact)

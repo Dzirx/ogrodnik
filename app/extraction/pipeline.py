@@ -147,22 +147,17 @@ def _resolve_concept(db, concept_code: str | None, workspace_id: int) -> Concept
     if existing:
         return existing
 
-    # 3) naprawde nowy - candidate + ReviewTask. Bez tego (jak dotad) koncept
-    # nigdy nie mial zadnej sciezki do "approved" - patrz docs/plans.
+    # 3) naprawde nowy - approved od razu, bez ReviewTask. Decyzja produktowa
+    # (2026-08-13): kontrola redaktora zostaje wylacznie dla liczb; kategoryzacja
+    # pojec to niskiego ryzyka porzadkowanie slownika, AI radzi sobie z tym
+    # dobrze - patrz docs/plans. decide()/_decide_concept zostaja w kodzie do
+    # recznej korekty/scalenia, jesli AI kiedys sie pomyli, ale nie sa juz
+    # wymagane w normalnym flow.
     concept = Concept(
-        workspace_id=workspace_id, code=label[:64], label=label[:255], data_type="text", status="candidate"
+        workspace_id=workspace_id, code=label[:64], label=label[:255], data_type="text", status="approved"
     )
     db.add(concept)
     db.flush()
-    db.add(
-        ReviewTask(
-            task_type="concept_review",
-            target_type="concept",
-            target_id=concept.id,
-            question_json={"label": concept.label},
-        )
-    )
-    db.flush()  # sesja autoflush=False - jak przy ReviewTask dla condition_review
     return concept
 
 
