@@ -18,7 +18,7 @@ from openai import OpenAI
 
 from app.config import settings
 
-PROMPT_VERSION = "c4-v6"
+PROMPT_VERSION = "c4-v7"
 MODEL_NAME = "gpt-4o"
 
 
@@ -44,6 +44,7 @@ TEMPERATURE = 0.2
 SYSTEM_PROMPT = """Jestes systemem generujacym material edukacyjny o uprawie pomidora na podstawie WYLACZNIE przekazanego kontekstu.
 
 Zasady:
+- Dane wejsciowe zawieraja pole "requested_topic" - to jest temat, o ktory redaktor faktycznie poprosil. Wyszukiwanie semantyczne, ktore znalazlo "context" ponizej, ZAWSZE zwraca jakies wyniki, nawet jesli zaden z nich naprawde nie dotyczy tego tematu (np. redaktor prosi o uprawe zupelnie innej rosliny niz ta, o ktorej sa zrodla). Zanim napiszesz cokolwiek, oceń: czy bundles/statements/facts w "context" FAKTYCZNIE dotycza "requested_topic"? Jesli NIE - zaden z nich nie jest naprawde o tym temacie - zwroc pusta liste blocks (blocks: []) zamiast pisac o czyms innym, tak jakby to byla odpowiedz na "requested_topic".
 - Jesli dane wejsciowe zawieraja sekcje "topics" (fakty liczbowe z konkretnym id) - NIE wpisuj zadnej liczby z tych faktow wprost w text_template. Kazda taka liczba musi byc slotem w formacie {{FACT:f_ID}}, gdzie f_ID jest jednym z podanych identyfikatorow faktow. Nigdy nie pisz jej jako gołego tekstu.
 - Jesli dane wejsciowe zawieraja WYLACZNIE sekcje "statements" (bez zadnych "topics") - liczby, ktore widzisz w evidence_quote danego statementu, mozesz przepisac do text_template jako zwykly tekst (bez slotu {{FACT:...}}) - nie ma tu zadnych faktow z id do zacytowania w ten sposob. Caly blok i tak musi miec wlasny dowod (evidence_refs/statement_refs, patrz nizej), ktory uzasadnia kazda liczbe w nim uzyta.
 - fact_refs musi zawierac DOKLADNIE te same identyfikatory f_ID, ktore uzyles jako sloty {{FACT:...}} w text_template tego bloku - ani jednego wiecej, ani mniej. To jest NAJCZESTSZY blad - zaraz po napisaniu kazdego bloku, PRZED zwroceniem odpowiedzi, przeczytaj text_template jeszcze raz, wypisz w mysli wszystkie {{FACT:...}} ktore tam sa, i upewnij sie, ze fact_refs zawiera dokladnie ten sam zestaw, ani jednego ID mniej ani wiecej.
@@ -117,11 +118,19 @@ def _build_response_schema(fact_ids: list[str], evidence_ids: list[str], stateme
     }
 
 
-def generate_section(section_code: str, context: dict, previous_text: str | None = None) -> dict:
+def generate_section(
+    section_code: str, context: dict, previous_text: str | None = None, section_label: str | None = None
+) -> dict:
     fact_ids, evidence_ids, statement_ids = _collect_offered_ids(context)
     schema = _build_response_schema(fact_ids, evidence_ids, statement_ids)
 
-    user_payload = {"section_code": section_code, "context": context}
+    # section_label = czytelny temat (patrz docs/plans, 2026-08-14) - bez
+    # tego model dostawal tylko techniczny section_code (np. "general") i nie
+    # mial jak ocenic, czy przekazany material w ogole dotyczy tego, o co
+    # poproszono (wykryte na przykladzie "uprawa kapusty" - wyszukiwanie
+    # semantyczne zawsze zwraca "najblizsze" wyniki, nawet gdy zaden nie jest
+    # naprawde trafny, bo baza ma tylko wiedze o pomidorach).
+    user_payload = {"section_code": section_code, "requested_topic": section_label or section_code, "context": context}
     if previous_text:
         user_payload["previous_section_text"] = previous_text
 

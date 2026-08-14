@@ -63,7 +63,12 @@ def generate_document_version(
             status = retrieval.status
             if retrieval.status == "has_data":
                 try:
-                    result = llm.generate_section(section["code"], retrieval.llm_context, previous_section_text)
+                    result = llm.generate_section(
+                        section["code"],
+                        retrieval.llm_context,
+                        previous_section_text,
+                        section.get("label", section["code"]),
+                    )
                     blocks = result.get("blocks", [])
                 except LLMResponseTruncatedError:
                     # Odpowiedz LLM urwana (patrz docs/plans, app/generation/llm.py)
@@ -73,6 +78,14 @@ def generate_document_version(
                     status = "no_data"
             else:
                 blocks = []
+
+            if not blocks:
+                # Model moze swiadomie zwrocic pusta liste (patrz SYSTEM_PROMPT,
+                # docs/plans 2026-08-14) - gdy wyszukiwanie semantyczne znalazlo
+                # tylko niepasujace wyniki (np. redaktor prosi o rosline, o
+                # ktorej zrodla nic nie mowia) - traktujemy to tak samo jak
+                # retrieval, ktory od razu nie znalazl niczego.
+                status = "no_data"
 
             if blocks:
                 previous_section_text = " ".join(b.get("text_template", "") for b in blocks)

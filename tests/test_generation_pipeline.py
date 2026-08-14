@@ -267,6 +267,33 @@ def test_generate_document_version_treats_truncated_section_as_no_data(scenario,
         _cleanup(db, document_version_id, run_id)
 
 
+def test_generate_document_version_treats_empty_blocks_as_no_data(scenario, monkeypatch):
+    """Model moze swiadomie zwrocic blocks=[] (patrz SYSTEM_PROMPT,
+    app/generation/llm.py, decyzja 2026-08-14) - gdy material znaleziony
+    przez wyszukiwanie semantyczne wcale nie dotyczy zadanego tematu (np.
+    redaktor prosi o rosline, o ktorej zrodla nic nie mowia - wykryte na
+    przykladzie "uprawa kapusty" w bazie wylacznie o pomidorach). Sekcja
+    dostaje wtedy status='no_data', tak samo jak retrieval, ktory od razu
+    nic nie znalazl - NIE jest to blad/wyjatek."""
+    db, subject, evidence = scenario
+
+    monkeypatch.setattr(pipeline_module, "get_template", lambda code: FAKE_TEMPLATE)
+    monkeypatch.setattr(pipeline_module, "retrieve_section", _fake_retrieve_section_factory(evidence.id, None))
+    monkeypatch.setattr(pipeline_module.llm, "generate_section", MagicMock(return_value={"blocks": []}))
+
+    document_version_id = pipeline_module.generate_document_version("test_template")
+    run_id = db.query(PipelineRun).filter_by(run_type="generation").order_by(PipelineRun.id.desc()).first().id
+
+    try:
+        version = db.get(DocumentVersion, document_version_id)
+        assert version.status == "draft"
+        sec_a = next(s for s in version.document_ir_json["sections"] if s["code"] == "sec_a")
+        assert sec_a["status"] == "no_data"
+        assert sec_a["blocks"] == []
+    finally:
+        _cleanup(db, document_version_id, run_id)
+
+
 def test_generate_document_version_raises_on_malformed_llm_response(scenario, monkeypatch):
     """Dowod, ze app/generation/ir.py nie jest martwym kodem: walidacja
     pydantic w pipeline.py faktycznie odpala sie i zatrzymuje przetwarzanie
