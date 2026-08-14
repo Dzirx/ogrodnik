@@ -144,6 +144,16 @@ def _retrieve_statements_section(db, section: dict, subject) -> SectionRetrieval
         if block_ids
         else []
     )
+    # Odsiewa smieciowe "cytaty" (pojedyncze slowa, tytul strony typu
+    # "POMIDORY") - to artefakty ekstrakcji, ktore przeszly przez luzniejsza
+    # kontrole cytatu dla statementow bez liczby (patrz docs/plans, sesja
+    # 2026-08-13) i wygladaja zenujaco jako "dowod" w Zrodlach (znalezione na
+    # zywo 2026-08-14). Prog czysto heurystyczny - realne zdania maja duzo
+    # wiecej niz kilka slow.
+    statements = [
+        s for s in statements
+        if len((db.get(Evidence, s.evidence_id).quote_text or "").split()) >= 4
+    ]
 
     if not statements:
         return SectionRetrieval(code=section["code"], status="no_data")
