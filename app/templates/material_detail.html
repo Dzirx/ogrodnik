@@ -12,7 +12,7 @@
 {% if violations is not none %}
 <h2>Naruszenia audytu (dokument zablokowany)</h2>
 {% if violations %}
-<table border="1" cellpadding="6" cellspacing="0">
+<table>
   <tr><th>reguła</th><th>sekcja</th><th>szczegóły</th></tr>
   {% for v in violations %}
   <tr>

@@ -4,26 +4,83 @@
   <meta charset="utf-8">
   <title>{% block title %}Ogrodnik{% endblock %}</title>
   <style>
-    body { font-family: sans-serif; margin: 2rem; max-width: 1000px; }
-    nav a { margin-right: 1rem; }
-    .breadcrumb { color: #666; margin-bottom: 1rem; }
-    .block { border-left: 3px solid #ddd; padding-left: 0.75rem; margin-bottom: 0.75rem; }
-    .block-heading { border-left-color: #4a90d9; font-weight: bold; }
+    :root {
+      --bg: #f4f5f7;
+      --surface: #ffffff;
+      --border: #e2e5ea;
+      --text: #1f2937;
+      --text-muted: #6b7280;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --danger: #dc2626;
+    }
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      margin: 0; padding: 2rem 2rem 4rem;
+      max-width: 1100px; margin-inline: auto;
+      background: var(--bg); color: var(--text); line-height: 1.55;
+    }
+    h1, h2, h3 { color: #111827; line-height: 1.25; }
+    h1 { font-size: 1.6rem; margin-top: 0; }
+    h2 { font-size: 1.2rem; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    nav {
+      display: flex; gap: 0.25rem; flex-wrap: wrap;
+      padding: 0.6rem 0.75rem; background: var(--surface);
+      border: 1px solid var(--border); border-radius: 10px; margin-bottom: 1.5rem;
+    }
+    nav a { padding: 0.4rem 0.8rem; border-radius: 6px; color: var(--text); font-weight: 500; }
+    nav a:hover { background: var(--bg); text-decoration: none; }
+    hr { display: none; }
+
+    table { border-collapse: collapse; width: 100%; background: var(--surface);
+      border: 1px solid var(--border); border-radius: 8px; overflow: hidden; margin-bottom: 1.5rem; }
+    th, td { padding: 0.6rem 0.9rem; text-align: left; border-bottom: 1px solid var(--border); }
+    th { background: #f0f1f4; font-weight: 600; color: var(--text-muted);
+      font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.03em; }
+    tr:last-child td { border-bottom: none; }
+    tbody tr:hover td { background: #fafbfc; }
+
+    button, input[type="submit"] {
+      font: inherit; background: var(--accent); color: #fff; border: none;
+      padding: 0.55rem 1.1rem; border-radius: 6px; cursor: pointer;
+    }
+    button:hover, input[type="submit"]:hover { background: var(--accent-hover); }
+
+    input[type="text"], input[type="password"], textarea, select {
+      font: inherit; padding: 0.5rem 0.6rem; border: 1px solid var(--border);
+      border-radius: 6px; background: var(--surface); color: var(--text); width: auto;
+    }
+    input:focus, textarea:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+    label { font-weight: 500; }
+
+    .breadcrumb { color: var(--text-muted); margin-bottom: 1rem; font-size: 0.9rem; }
+    .block { border-left: 3px solid var(--border); padding: 0.6rem 0.75rem;
+      margin-bottom: 0.75rem; background: var(--surface); border-radius: 0 6px 6px 0; }
+    .block-heading { border-left-color: var(--accent); font-weight: bold; }
     .block-table_candidate { border-left-color: #e0a030; background: #fffaf0; }
-    .needs-review { color: #b00; font-weight: bold; margin-left: 0.5rem; }
-    img.page-render { max-width: 100%; border: 1px solid #ccc; }
+    .needs-review { color: var(--danger); font-weight: bold; margin-left: 0.5rem; }
+    img.page-render { max-width: 100%; border: 1px solid var(--border); border-radius: 6px; }
     ul.tree { list-style: none; padding-left: 1.2rem; }
     .cols { display: flex; gap: 2rem; }
     .cols > div { flex: 1; min-width: 0; }
-    pre { white-space: pre-wrap; }
-    nav.tabs { display: flex; gap: 0.25rem; border-bottom: 2px solid #ccc; margin: 1rem 0 0 0; padding: 0; }
-    nav.tabs a { margin-right: 0; padding: 0.5rem 1rem; text-decoration: none; color: #444;
-      border: 1px solid #ccc; border-bottom: none; border-radius: 4px 4px 0 0; background: #eee; }
-    nav.tabs a.tab-active { background: #fff; font-weight: bold; color: #000;
-      border-bottom: 2px solid #fff; margin-bottom: -2px; }
-    .tab-panel { border: 1px solid #ccc; border-top: none; padding: 1rem; margin-bottom: 1rem; }
+    pre { white-space: pre-wrap; background: var(--surface); padding: 0.75rem;
+      border-radius: 6px; border: 1px solid var(--border); }
+
+    nav.tabs { display: flex; gap: 0.25rem; border-bottom: 2px solid var(--border);
+      margin: 1rem 0 0 0; padding: 0; background: none; border-radius: 0; }
+    nav.tabs a { margin-right: 0; padding: 0.5rem 1rem; text-decoration: none; color: var(--text-muted);
+      border: 1px solid var(--border); border-bottom: none; border-radius: 6px 6px 0 0; background: #ebedf0; }
+    nav.tabs a:hover { background: #e2e5ea; text-decoration: none; }
+    nav.tabs a.tab-active { background: var(--surface); font-weight: bold; color: var(--text);
+      border-bottom: 2px solid var(--surface); margin-bottom: -2px; }
+    .tab-panel { border: 1px solid var(--border); border-top: none; padding: 1rem;
+      margin-bottom: 1rem; background: var(--surface); border-radius: 0 0 8px 8px; }
     .pagination { text-align: center; }
-    .pagination span { color: #999; }
+    .pagination span { color: var(--text-muted); }
   </style>
 </head>
 <body>
