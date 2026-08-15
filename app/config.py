@@ -18,5 +18,8 @@ class Settings(BaseSettings):
     openai_api_key: str = "changeme"
     embedding_model: str = "text-embedding-3-large"
 
+    auth_username: str = "redaktor"
+    auth_password: str = "changeme"
+
 
 settings = Settings()
