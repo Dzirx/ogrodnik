@@ -19,3 +19,9 @@ materialy/
 # Artefakty harnessu Claude Code (per-sesja), nie czesc projektu.
 .claude/scheduled_tasks.lock
 
+# Zrzuty danych do migracji na VPS (2026-08-15) - duze, binarne, nie naleza
+# do historii git.
+*.dump
+minio-data.tar.gz
+qdrant-data.tar.gz
+
