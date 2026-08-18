@@ -1,0 +1,125 @@
+PRZEWODNIK REDAKTORA — OGRODNIK
+================================
+
+Krotka instrukcja: gdzie co jest i w jakiej kolejnosci z tego korzystac.
+
+
+JAK WEJSC
+---------
+Adres:  https://57-128-228-125.sslip.io
+Login:  redaktor
+Haslo:  redaktor123edc
+
+CO JEST GDZIE (pasek na gorze strony)
+--------------------------------------
+Na gorze kazdej strony sa 4 zakladki. Dla kazdej ponizej jest przyklad,
+kiedy faktycznie z niej korzystasz.
+
+WSZYSTKIE ZRODLA
+  Tu wgrywasz nowe ksiazki/nagrania, z ktorych system ma sie uczyc.
+
+  Przyklad: dostales nowa ksiazke o pomidorach w PDF-ie i chcesz, zeby
+  system znal jej tresc. Wchodzisz tutaj, klikasz "dodaj nowe zrodlo",
+  wybierasz plik z dysku, klikasz wgraj. System sam podzieli ksiazke na
+  strony i zacznie wyciagac z niej fakty w tle - to moze potrwac, nie
+  musisz na to patrzec. Po jakims czasie zobaczysz ta ksiazke na liscie
+  ze statusem "done". Do codziennej pracy (generowania materialow) NIE
+  musisz tu wchodzic, chyba ze akurat dodajesz cos nowego.
+
+KOLEJKA WERYFIKACJI
+  Tu czekaja rzeczy, ktorych system sam nie jest pewien. To najbardziej
+  rozbudowana zakladka - w srodku jest kilka roznych typow pytan, np.:
+
+  Przyklad 1 - nowy warunek: system czytajac ksiazke trafia na zdanie o
+  "cieplych i deszczowych latach sprzyjajacych chorobie" - to nowe
+  okreslenie, ktorego wczesniej nie widzial, wiec pyta Cie: "czy to jest
+  sensowna kategoria, czy to duplikat czegos, co juz znam?". Widzisz
+  caly fragment zdania i przycisk "zatwierdz" albo "to nie jest to,
+  odrzuc".
+
+  Przyklad 2 - konflikt wartosci: jedna ksiazka mowi, ze optymalna
+  temperatura to 20-25 C, a druga - ze 18-22 C, dla tej samej,
+  nieopisanej sytuacji. System nie wie sam, ktora wersja uznac za
+  prawdziwa (albo czy to moze jednak dwie rozne sytuacje, np. inny
+  sposob uprawy), wiec pokazuje Ci obie i pyta, ktora zachowac.
+
+  Przyklad 3 - wyciagniety fakt: AI wyciagnelo z tekstu liczbe "2-3 mm"
+  jako rozmiar plamki chorobowej, ale przypisalo ja do pojecia
+  "temperatura kielkowania" - jednostka sie nie zgadza (mm zamiast
+  stopni), wiec system nie jest pewien, czy to na pewno dobrze
+  przypisana liczba, i pyta Cie o potwierdzenie zamiast wpisac ja do
+  materialu bez sprawdzenia.
+
+  System sam zatwierdza wiekszosc drobnych rzeczy (np. konkretne liczby)
+  - tutaj trafia tylko to, co naprawde wymaga Twojej decyzji. Zwykle ta
+  lista jest krotka - nie musisz jej sprawdzac codziennie, wystarczy
+  zerkac raz na jakis czas.
+
+POJECIA I FAKTY
+  Tu widac "co system wie" - slownik wyciagnietych informacji.
+
+  Przyklad: chcesz sprawdzic, skad system wzial informacje o
+  "temperaturze kielkowania" - jakie dokladnie liczby znalazl i z ktorej
+  ksiazki/strony. Wchodzisz tutaj, szukasz tego pojecia, widzisz liste
+  faktow z cytatami zrodlowymi. To przydatne, jesli chcesz cos
+  zweryfikowac albo zrozumiec, dlaczego material napisal akurat to, co
+  napisal - ale do samego generowania materialu wchodzenie tu NIE jest
+  potrzebne.
+
+MATERIALY
+  To jest miejsce do codziennej pracy - tu generujesz gotowe artykuly.
+
+  Przyklad: potrzebujesz artykulu o "chorobach grzybowych pomidora" do
+  wyslania komus albo wydrukowania. Wchodzisz tutaj, wpisujesz ten temat
+  w pole tekstowe, klikasz "Wygeneruj nowy material", czekasz chwile,
+  pobierasz gotowy PDF z lista zrodel na dole. Dokladny opis krokow -
+  ponizej.
+
+
+JAK WYGENEROWAC MATERIAL (krok po kroku)
+-----------------------------------------
+1. Wejdz w zakladke "Materialy" - to jedyna zakladka potrzebna na co dzien.
+
+2. Wpisz temat w polu tekstowym, po polsku, zwyklym zdaniem, np.:
+   "Choroby grzybowe pomidora i temperatura kielkowania"
+   Puste pole = domyslny material o wysiewie i rozsadzie.
+
+3. Kliknij "Wygeneruj nowy material". Strona przekieruje na ekran
+   postepu - poczekaj, az pokaze gotowe (zwykle kilkanascie-
+   kilkadziesiat sekund).
+
+4. Wroc do listy materialow - Twoj wpis pojawi sie na gorze listy ze
+   statusem "draft".
+
+5. Kliknij "PDF" - otworzy sie gotowy dokument: tekst + lista zrodel
+   na dole.
+
+
+NA CO ZWROCIC UWAGE W PDF-IE
+-------------------------------
+* Zolte tlo na fragmencie tekstu
+  To znaczy "sprawdz to zdanie" - komputer nie jest pewien tego
+  akapitu. Reszta dokumentu jest w porzadku, po prostu przeczytaj ten
+  kawalek uwazniej, zanim komus pokazesz material.
+
+* Pusty material albo krotki tekst
+  Jesli temat, o ktory poprosiles, w ogole nie pojawia sie w zadnej
+  wgranej ksiazce - dostaniesz pusty material zamiast zmyslonej
+  tresci. To celowe: system wole przyznac "nie mam o tym wiedzy", niz
+  zgadywac.
+
+* Status "blocked" (rzadko)
+  Cos poszlo nie tak przy generowaniu - sprobuj wygenerowac jeszcze
+  raz z tym samym tematem, zwykle za drugim razem sie udaje.
+
+
+PRZYKLAD DOBREGO TEMATU
+--------------------------
+"Nawadnianie pomidorow"                       - dobrze
+"Ciecie i gestosc sadzenia pomidorow"         - dobrze, dwa watki naraz
+"Uprawa kapusty"                              - system uczciwie powie,
+                                                 ze nic o tym nie ma
+
+
+Cos nie dziala albo wyglada inaczej niz tutaj opisano? Zrzut ekranu +
+krotki opis wystarczy, zeby to poprawic.
