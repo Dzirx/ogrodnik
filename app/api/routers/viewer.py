@@ -287,6 +287,7 @@ def _fact_display(db: Session, fact: Fact) -> dict:
     source_label = "nieznane źródło"
     page_url = None
     quote = None
+    paragraph = None
     if primary_link:
         evidence = db.get(Evidence, primary_link.evidence_id)
         if evidence:
@@ -295,6 +296,12 @@ def _fact_display(db: Session, fact: Fact) -> dict:
             source_label = ", ".join(parts) if parts else source_label
             page_url = ctx.get("page_url")
             quote = ctx.get("quote")
+            # Sam cytat (evidence.quote_text) bywa za krotki, zeby redaktor
+            # ocenil sens faktu (patrz rozmowa z uzytkownikiem - dotyczy
+            # concept_review/conflict_review, ktore dzis pokazuja WYLACZNIE
+            # ta tabele, bez wlasnego base["paragraph"] jak
+            # extraction_review/condition_review) - dolaczamy caly akapit.
+            paragraph = ctx.get("paragraph")
     return {
         "id": fact.id,
         "value_str": format_value(fact.original_value_json, fact.original_value_text),
@@ -302,6 +309,7 @@ def _fact_display(db: Session, fact: Fact) -> dict:
         "source_label": source_label,
         "page_url": page_url,
         "quote": quote,
+        "paragraph": paragraph,
     }
 
 

@@ -21,7 +21,7 @@
     </td>
     <td>{{ v.model_name }} ({{ v.prompt_version }})</td>
     <td>{{ v.created_at }}</td>
-    <td>{% if v.status == 'draft' %}<a href="/materials/{{ v.id }}/pdf">PDF</a>{% endif %}</td>
+    <td>{% if v.status == 'draft' %}<a href="/materials/{{ v.id }}/pdf" target="_blank" rel="noopener">PDF</a>{% endif %}</td>
   </tr>
   {% endfor %}
 </table>

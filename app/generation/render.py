@@ -12,6 +12,7 @@ nawigacyjna aplikacji; widok webowy materialu (Etap C9) ma osobne szablony.
 
 from jinja2 import Environment, FileSystemLoader
 
+from app.config import settings
 from app.db.models import (
     DocumentSection,
     Evidence,
@@ -139,12 +140,24 @@ def _evidence_source_info(db, evidence: Evidence) -> dict:
     block = db.get(SourceBlock, evidence.source_block_id)
     version, source = _resolve_block_source(db, block)
 
+    # PDF jest plikiem otwieranym poza sesja przegladarki - link do strony
+    # zrodlowej musi byc bezwzgledny (settings.public_base_url), nie sama
+    # sciezka jak w widoku webowym (por. viewer.py::_evidence_context). Dla
+    # transkrypcji (brak page_id) zostaje None - brak dzis trasy per-segment
+    # do podlinkowania.
+    source_url = None
+    if block is not None and block.page_id:
+        page = db.get(SourcePage, block.page_id)
+        if page is not None:
+            source_url = f"{settings.public_base_url}/versions/{page.source_version_id}/pages/{page.page_index}"
+
     return {
         "source_title": source.title if source else None,
         "source_author": source.author if source else None,
         "source_publisher": source.publisher if source else None,
         "source_version_id": version.id if version else None,
         "locator": get_evidence_locator(db, evidence),
+        "source_url": source_url,
     }
 
 

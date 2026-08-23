@@ -30,8 +30,8 @@
   <ol>
     {% for m in manifest %}
     <li>
-      [Ź{{ m.marker }}] <strong>{{ m.source_title or "nieznane źródło" }}</strong>{% if m.source_author %}, {{ m.source_author }}{% endif %}{% if m.source_publisher %}, {{ m.source_publisher }}{% endif %}
-      {% if m.locator %}— {{ m.locator }}{% endif %}<br>
+      [Ź{{ m.marker }}] {% if m.source_url %}<a href="{{ m.source_url }}" target="_blank" rel="noopener">{% endif %}<strong>{{ m.source_title or "nieznane źródło" }}</strong>{% if m.source_author %}, {{ m.source_author }}{% endif %}{% if m.source_publisher %}, {{ m.source_publisher }}{% endif %}
+      {% if m.locator %}— {{ m.locator }}{% endif %}{% if m.source_url %}</a>{% endif %}<br>
       <span class="source-meta quote">„{{ m.quote }}"</span>
     </li>
     {% endfor %}

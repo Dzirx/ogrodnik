@@ -67,7 +67,7 @@
 
   {% if t.book_title %}
   <p><small>Źródło: {{ t.book_title }}{% if t.locator %},
-    {% if t.page_url %}<a href="{{ t.page_url }}">{{ t.locator }}</a>{% else %}{{ t.locator }}{% endif %}
+    {% if t.page_url %}<a href="{{ t.page_url }}" target="_blank" rel="noopener">{{ t.locator }}</a>{% else %}{{ t.locator }}{% endif %}
   {% endif %}</small></p>
   {% endif %}
 
@@ -83,8 +83,14 @@
       <td>{{ f.value_str }}</td>
       <td>{% if f.quote %}„{{ f.quote }}”{% else %}<em>brak cytatu</em>{% endif %}</td>
       <td>{{ f.condition_str }}</td>
-      <td>{% if f.page_url %}<a href="{{ f.page_url }}">{{ f.source_label }}</a>{% else %}{{ f.source_label }}{% endif %}</td>
+      <td>{% if f.page_url %}<a href="{{ f.page_url }}" target="_blank" rel="noopener">{{ f.source_label }}</a>{% else %}{{ f.source_label }}{% endif %}</td>
     </tr>
+    {% if f.paragraph %}
+    <tr><td colspan="4">
+      <small>Kontekst — cały fragment tekstu, z którego to wzięto:</small>
+      <blockquote>{{ f.paragraph }}</blockquote>
+    </td></tr>
+    {% endif %}
     {% endfor %}
   </table>
   {% endif %}

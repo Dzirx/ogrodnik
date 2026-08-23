@@ -1,5 +1,6 @@
 import pytest
 
+from app.config import settings
 from app.db.base import SessionLocal
 from app.db.models import (
     Evidence,
@@ -8,6 +9,7 @@ from app.db.models import (
     SourceBlock,
     SourcePage,
     SourceStatement,
+    SourceTranscriptSegment,
     SourceVersion,
     Workspace,
 )
@@ -113,6 +115,7 @@ def test_render_document_substitutes_value_and_appends_marker(scenario):
             "source_publisher": None,
             "source_version_id": version_id,
             "locator": "strona 7",
+            "source_url": f"{settings.public_base_url}/versions/{version_id}/pages/7",
         }
     ]
 
@@ -253,6 +256,61 @@ def test_render_document_shares_marker_for_repeated_evidence_and_increments_for_
     assert "Drugi akapit, ten sam dowod. [Ź1]" in html
     assert "Trzeci akapit, nowy dowod. [Ź2]" in html
     assert [m["marker"] for m in manifest["markers"]] == [1, 2]
+
+
+def test_render_document_manifest_has_no_source_url_for_transcript_evidence():
+    """Transkrypcja nie ma dzis trasy per-segment (patrz render.py::_evidence_source_info)
+    - source_url musi zostac None, zamiast linkowac do nieistniejacej strony."""
+    db = SessionLocal()
+    ws = Workspace(name="pytest-tmp-render-transcript")
+    db.add(ws)
+    db.commit()
+    source = Source(workspace_id=ws.id, kind="transcript", title="Nagranie testowe", source_role="poradnik", rights_status="confirmed")
+    db.add(source)
+    db.commit()
+    version = SourceVersion(source_id=source.id, sha256="x", object_key="u")
+    db.add(version)
+    db.commit()
+    segment = SourceTranscriptSegment(source_version_id=version.id, sequence_no=0, timestamp_start="00:01", timestamp_end="00:05", text="tekst")
+    db.add(segment)
+    db.commit()
+    block = SourceBlock(transcript_segment_id=segment.id, section_id=None, sequence_no=0, block_type="paragraph", text="tekst", heading_path_json=[])
+    db.add(block)
+    db.commit()
+    evidence = Evidence(source_block_id=block.id, quote_text="cytat", start_offset=0, end_offset=5, locator_json={}, evidence_status="approved")
+    db.add(evidence)
+    db.commit()
+
+    document_ir = {
+        "sections": [
+            {
+                "code": "sec",
+                "status": "has_data",
+                "blocks": [
+                    {
+                        "type": "paragraph",
+                        "text_template": "Tresc.",
+                        "fact_refs": [],
+                        "evidence_refs": [f"e_{evidence.id}"],
+                        "statement_refs": [],
+                    }
+                ],
+            }
+        ]
+    }
+
+    try:
+        html, manifest = render_document(db, document_ir, {"sec": "Sekcja"}, "Tytul")
+        assert manifest["markers"][0]["source_url"] is None
+    finally:
+        db.query(Evidence).filter_by(id=evidence.id).delete()
+        db.query(SourceBlock).filter_by(id=block.id).delete()
+        db.query(SourceTranscriptSegment).filter_by(id=segment.id).delete()
+        db.query(SourceVersion).filter_by(id=version.id).delete()
+        db.query(Source).filter_by(id=source.id).delete()
+        db.query(Workspace).filter_by(id=ws.id).delete()
+        db.commit()
+        db.close()
 
 
 def test_get_evidence_locator_uses_slajd_label_for_presentation_source():
